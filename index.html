@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KOSHAN_EDD Controller • EDD 2026–2027 Team #9</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Google Fonts: Cormorant Garamond, Source Sans 3 & IBM Plex Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <script src="./tailwind.config.js"></script>
+
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="bg-chassis text-slate-100 font-sans min-h-screen antialiased selection:bg-sky-500 selection:text-white">
+
+  <!-- Main Container -->
+  <div class="max-w-5xl mx-auto px-4 py-6 sm:px-6 lg:px-8 space-y-6">
+
+    <!-- 1. HEADER & CONNECTION PANEL -->
+    <header class="bg-panel border border-panelBorder rounded-2xl p-5 sm:p-6 shadow-2xl relative overflow-hidden">
+      <!-- Top Decorative Hardware Accent Line -->
+      <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-sky-500 via-emerald-400 to-indigo-500"></div>
+
+      <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+        <!-- Title & Team Info -->
+        <div class="space-y-1.5">
+          <div class="flex items-center gap-3 flex-wrap">
+            <div class="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-400 shadow-inner">
+              <!-- Guitar Pick / Wave SVG Icon -->
+              <svg class="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2C7.5 2 4 5.5 4 10c0 5.5 6.5 11.5 8 12 1.5-.5 8-6.5 8-12 0-4.5-3.5-8-8-8z"/>
+                <path d="M9 10h6"/>
+                <path d="M10 13h4"/>
+              </svg>
+            </div>
+            <div>
+              <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                KOSHAN_EDD <span class="text-sky-400 font-semibold">Controller</span>
+              </h1>
+              <p class="text-xs sm:text-sm text-slate-400 font-medium">
+                EDD 2026–2027 &bull; Team #9 Guitar Strummer
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Connection Controls & Status Badge -->
+        <div class="flex flex-wrap items-center gap-3">
+          <!-- Connection Status Pill -->
+          <div id="statusBadge" class="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-slate-900/90 border border-slate-700/80 text-xs sm:text-sm font-semibold">
+            <span id="statusDot" class="w-2.5 h-2.5 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.8)]"></span>
+            <span id="statusText" class="text-slate-300">Disconnected</span>
+          </div>
+
+          <!-- Simulated Demo Mode Toggle -->
+          <button
+            id="demoModeBtn"
+            type="button"
+            onclick="toggleDemoMode()"
+            class="px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 active:scale-95 transition"
+            title="Test the controller interface without physical Arduino hardware"
+          >
+            Demo Mode: OFF
+          </button>
+
+          <!-- Primary Connect / Disconnect Button -->
+          <button
+            id="connectBtn"
+            type="button"
+            onclick="handleConnectionClick()"
+            class="flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-[0_0_20px_rgba(56,189,248,0.35)] active:scale-95 transition cursor-pointer"
+          >
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m7 7 10 10-5 5V2l5 5L7 17"/>
+            </svg>
+            <span id="connectBtnText">Connect BLE</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Browser Compatibility / HTTPS / Iframe Notice -->
+      <div id="envNotice" class="mt-4 pt-3.5 border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-400">
+        <div class="flex items-start sm:items-center gap-2">
+          <svg class="w-4 h-4 text-sky-400 shrink-0 mt-0.5 sm:mt-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
+          </svg>
+          <span id="envNoticeText">
+            Requires <strong class="text-slate-200">Chrome, Edge, or Opera</strong> over <strong class="text-slate-200">HTTPS / localhost</strong>. If viewing inside a restricted preview iframe, download this HTML file or enable <strong class="text-amber-300">Demo Mode</strong>.
+          </span>
+        </div>
+        <span class="font-mono text-[11px] text-slate-500 shrink-0">UUID: 19b10000...1214</span>
+      </div>
+    </header>
+
+    <!-- Main Control Grid -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+      <!-- 2. STANDARD MODE CONTROLS (Left 7 Columns) -->
+      <section class="lg:col-span-7 bg-panel border border-panelBorder rounded-2xl p-5 sm:p-6 shadow-xl flex flex-col justify-between space-y-6">
+        <div class="space-y-6">
+          <!-- Section Header + Active Mode Pill -->
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h2 class="text-lg font-bold text-white tracking-tight">Standard Strumming Mode</h2>
+              <p class="text-xs text-slate-400">Configure tempo and pick direction for automated strumming</p>
+            </div>
+            <span id="activeModeBadge" class="px-3 py-1 rounded-full text-xs font-mono font-semibold bg-slate-800 text-slate-400 border border-slate-700">
+              MODE: IDLE
+            </span>
+          </div>
+
+          <!-- Visual Metronome & BPM Display Card -->
+          <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
+            <!-- Visual Beat Pulse Indicator -->
+            <div class="flex items-center gap-4">
+              <div class="relative flex items-center justify-center w-16 h-16 rounded-2xl bg-slate-950 border border-slate-800 shadow-inner">
+                <div id="beatRing" class="absolute inset-1.5 rounded-xl bg-sky-500/10 border border-sky-500/20 transition-all duration-100"></div>
+                <div id="beatCore" class="w-6 h-6 rounded-full bg-slate-700 transition-all duration-75"></div>
+              </div>
+              <div>
+                <div class="text-xs uppercase tracking-wider font-semibold text-slate-400">Metronome Pulse</div>
+                <div id="beatDirectionLabel" class="text-sm font-mono font-bold text-slate-300 mt-0.5">
+                  STANDBY
+                </div>
+                <div id="halfBeatMsLabel" class="text-[11px] font-mono text-slate-500 mt-0.5">
+                  Half-beat: 500 ms
+                </div>
+              </div>
+            </div>
+
+            <!-- Large Numeric BPM Input -->
+            <div class="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2">
+              <label for="bpmInput" class="text-xs font-bold uppercase tracking-wider text-slate-400">BPM</label>
+              <input
+                id="bpmInput"
+                type="number"
+                min="20"
+                max="200"
+                value="60"
+                class="w-20 bg-transparent text-right font-mono text-2xl sm:text-3xl font-extrabold text-sky-400 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <!-- BPM Slider & Quick Presets -->
+          <div class="space-y-3">
+            <div class="flex justify-between text-xs font-mono text-slate-400">
+              <span>20 BPM</span>
+              <span class="text-slate-300 font-sans font-medium">Tempo Slider</span>
+              <span>200 BPM</span>
+            </div>
+            <input
+              id="bpmSlider"
+              type="range"
+              min="20"
+              max="200"
+              value="60"
+              class="w-full"
+            />
+
+            <!-- Quick Preset Buttons -->
+            <div class="pt-1">
+              <span class="block text-xs font-medium text-slate-400 mb-2">Quick Tempo Presets:</span>
+              <div class="grid grid-cols-4 gap-2">
+                <button type="button" onclick="setBpmPreset(60)" class="preset-btn py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-mono font-semibold text-slate-200 active:scale-95 transition">60</button>
+                <button type="button" onclick="setBpmPreset(80)" class="preset-btn py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-mono font-semibold text-slate-200 active:scale-95 transition">80</button>
+                <button type="button" onclick="setBpmPreset(100)" class="preset-btn py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-mono font-semibold text-slate-200 active:scale-95 transition">100</button>
+                <button type="button" onclick="setBpmPreset(120)" class="preset-btn py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-mono font-semibold text-slate-200 active:scale-95 transition">120</button>
+                <button type="button" onclick="setBpmPreset(140)" class="preset-btn py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-mono font-semibold text-slate-200 active:scale-95 transition">140</button>
+                <button type="button" onclick="setBpmPreset(160)" class="preset-btn py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-mono font-semibold text-slate-200 active:scale-95 transition">160</button>
+                <button type="button" onclick="setBpmPreset(180)" class="preset-btn py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-mono font-semibold text-slate-200 active:scale-95 transition">180</button>
+                <button type="button" onclick="setBpmPreset(200)" class="preset-btn py-2 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs sm:text-sm font-mono font-semibold text-slate-200 active:scale-95 transition">200</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Audible Upstrum Toggle Switch -->
+          <div class="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 flex items-center justify-between gap-4">
+            <div>
+              <div class="text-sm font-bold text-white flex items-center gap-2">
+                Audible Upstrums
+                <span id="upstrumFlagBadge" class="px-2 py-0.5 text-[11px] font-mono rounded bg-slate-800 text-slate-300 border border-slate-700">FLAG: 0</span>
+              </div>
+              <p id="upstrumDesc" class="text-xs text-slate-400 mt-0.5">
+                OFF (0): Downstrums only — pick lifts during return stroke
+              </p>
+            </div>
+
+            <!-- Accessible Toggle Switch -->
+            <button
+              id="upstrumToggle"
+              type="button"
+              role="switch"
+              aria-checked="false"
+              onclick="toggleUpstrum()"
+              class="relative inline-flex h-8 w-16 shrink-0 cursor-pointer rounded-full border-2 border-transparent bg-slate-700 transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-sky-400 focus:ring-offset-2 focus:ring-offset-slate-900"
+            >
+              <span
+                id="upstrumKnob"
+                class="pointer-events-none inline-block h-7 w-7 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out translate-x-0"
+              ></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Start / Live Update Action Button -->
+        <div class="pt-2 space-y-2">
+          <button
+            id="startStandardBtn"
+            type="button"
+            onclick="startOrUpdateStandardMode(true)"
+            class="w-full py-3.5 px-5 rounded-xl font-bold text-sm sm:text-base bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-[0_0_24px_rgba(16,185,129,0.3)] active:scale-[0.99] transition flex items-center justify-center gap-2.5 cursor-pointer"
+          >
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
+              <polygon points="5 3 19 12 5 21 5 3"/>
+            </svg>
+            <span id="startStandardBtnText">Start Standard Mode</span>
+          </button>
+          <p class="text-center text-[11px] text-slate-400">
+            Live sync enabled: adjusting BPM or Upstrums while running updates <code class="font-mono text-sky-400">STD,&lt;bpm&gt;,&lt;0|1&gt;</code> automatically.
+          </p>
+        </div>
+      </section>
+
+      <!-- 3. DEBUG MODE, EMERGENCY STOP & BLE CONSOLE (Right 5 Columns) -->
+      <div class="lg:col-span-5 flex flex-col gap-6">
+
+        <!-- Emergency Stop & Debug Mode Panel -->
+        <section class="bg-panel border border-panelBorder rounded-2xl p-5 sm:p-6 shadow-xl space-y-4">
+          <h2 class="text-lg font-bold text-white tracking-tight">System Override & Debug</h2>
+
+          <!-- Prominent STOP Button -->
+          <button
+            id="stopBtn"
+            type="button"
+            onclick="sendStopCommand()"
+            class="w-full py-4 px-5 rounded-2xl font-extrabold text-base sm:text-lg tracking-wide bg-rose-600 hover:bg-rose-500 text-white border-2 border-rose-400/50 shadow-[0_0_25px_rgba(225,29,72,0.4)] active:scale-[0.98] transition flex items-center justify-center gap-3 cursor-pointer"
+          >
+            <svg class="w-6 h-6" viewBox="0 0 24 24" fill="currentColor">
+              <rect x="5" y="5" width="14" height="14" rx="2"/>
+            </svg>
+            <span>STOP STRUMMING</span>
+          </button>
+
+          <!-- Enter Debug Mode Button -->
+          <button
+            id="debugBtn"
+            type="button"
+            onclick="sendDebugCommand()"
+            class="w-full py-3 px-4 rounded-xl font-bold text-sm bg-slate-800 hover:bg-slate-750 text-amber-300 border border-amber-500/40 hover:border-amber-400 active:scale-[0.99] transition flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/>
+              <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1"/>
+              <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/>
+              <path d="M12 20v-9"/><path d="M6.53 9C4.6 8.8 3 7.1 3 5"/>
+              <path d="M6 13H2"/><path d="M3 21c0-2.1 1.7-3.9 3.8-4"/>
+              <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/><path d="M22 13h-4"/>
+              <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/>
+            </svg>
+            <span id="debugBtnText">Enter Debug Mode</span>
+          </button>
+
+          <!-- Interactive Manual Servo Calibration Panel (Shown when DBG is active) -->
+          <div id="debugControlsPanel" class="hidden rounded-2xl bg-slate-900/90 border border-amber-500/40 p-4 space-y-4 shadow-inner">
+            <!-- Header & Live Visual Servo Preview -->
+            <div class="flex items-center justify-between gap-3 border-b border-slate-800 pb-3">
+              <div>
+                <div class="text-xs font-bold flex items-center gap-2 text-amber-300 uppercase tracking-wider">
+                  <span class="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
+                  Manual Servo Calibration
+                </div>
+                <p class="text-[11px] text-slate-400 mt-0.5">
+                  Transmits <code class="font-mono text-amber-300">MAIN,&lt;deg&gt;</code> &amp; <code class="font-mono text-amber-300">PICK,&lt;deg&gt;</code>
+                </p>
+              </div>
+
+              <!-- Real-time 2D SVG Servo Visualizer -->
+              <div class="bg-slate-950 border border-slate-800 rounded-xl p-1.5 flex items-center gap-2" title="Real-time Servo Horn & Pick Angle Preview">
+                <svg class="w-24 h-12" viewBox="0 0 120 60">
+                  <!-- Main Servo Arc Guide (Left) -->
+                  <path d="M 12 46 A 22 22 0 0 1 56 46" fill="none" stroke="#1e293b" stroke-width="3" stroke-linecap="round"/>
+                  <circle cx="34" cy="46" r="4" fill="#38bdf8"/>
+                  <g id="mainServoArmSvg" transform="rotate(-60 34 46)">
+                    <line x1="34" y1="46" x2="34" y2="22" stroke="#38bdf8" stroke-width="3" stroke-linecap="round"/>
+                    <circle cx="34" cy="22" r="2.5" fill="#e0f2fe"/>
+                  </g>
+                  <text x="34" y="57" text-anchor="middle" fill="#64748b" font-size="7" font-family="monospace">MAIN</text>
+
+                  <!-- Micro Pick Arc Guide (Right) -->
+                  <path d="M 66 46 A 22 22 0 0 1 110 46" fill="none" stroke="#1e293b" stroke-width="3" stroke-linecap="round"/>
+                  <circle cx="88" cy="46" r="4" fill="#f59e0b"/>
+                  <g id="microServoArmSvg" transform="rotate(50 88 46)">
+                    <line x1="88" y1="46" x2="88" y2="23" stroke="#f59e0b" stroke-width="3" stroke-linecap="round"/>
+                    <polygon points="85,23 91,23 88,17" fill="#fef3c7"/>
+                  </g>
+                  <text x="88" y="57" text-anchor="middle" fill="#64748b" font-size="7" font-family="monospace">PICK</text>
+                </svg>
+              </div>
+            </div>
+
+            <!-- 1. MAIN STRUM SERVO (PIN 9) -->
+            <div class="bg-slate-950/80 border border-slate-800/90 rounded-xl p-3.5 space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <div>
+                  <span class="text-xs font-bold text-sky-400">Main Strum Servo</span>
+                  <span class="ml-1.5 text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-800">PIN 9</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span id="mainPulseLabel" class="text-[11px] font-mono text-slate-400">877 µs</span>
+                  <div class="flex items-center bg-slate-900 border border-slate-700 rounded-lg px-2 py-0.5">
+                    <input
+                      id="mainAngleInput"
+                      type="number"
+                      min="0"
+                      max="180"
+                      value="30"
+                      class="w-11 bg-transparent text-right font-mono text-sm font-bold text-sky-300 focus:outline-none"
+                    />
+                    <span class="text-xs font-mono text-slate-400 ml-0.5">°</span>
+                  </div>
+                </div>
+              </div>
+
+              <input
+                id="mainAngleSlider"
+                type="range"
+                min="0"
+                max="180"
+                value="30"
+                class="w-full"
+              />
+
+              <!-- Calibrated Presets for Main Servo -->
+              <div class="grid grid-cols-2 gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onclick="setDebugServoPreset('main', 30)"
+                  class="py-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-400/60 text-[11px] font-mono font-semibold text-slate-200 transition active:scale-95"
+                >
+                  Top (30°)
+                </button>
+                <button
+                  type="button"
+                  onclick="setDebugServoPreset('main', 130)"
+                  class="py-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-400/60 text-[11px] font-mono font-semibold text-slate-200 transition active:scale-95"
+                >
+                  Bottom (130°)
+                </button>
+              </div>
+            </div>
+
+            <!-- 2. MICRO PICK SERVO (PIN 10) -->
+            <div class="bg-slate-950/80 border border-slate-800/90 rounded-xl p-3.5 space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <div>
+                  <span class="text-xs font-bold text-amber-400">Micro Pick Servo</span>
+                  <span class="ml-1.5 text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-800">PIN 10</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span id="microPulseLabel" class="text-[11px] font-mono text-slate-400">2111 µs</span>
+                  <div class="flex items-center bg-slate-900 border border-slate-700 rounded-lg px-2 py-0.5">
+                    <input
+                      id="microAngleInput"
+                      type="number"
+                      min="0"
+                      max="180"
+                      value="140"
+                      class="w-11 bg-transparent text-right font-mono text-sm font-bold text-amber-300 focus:outline-none"
+                    />
+                    <span class="text-xs font-mono text-slate-400 ml-0.5">°</span>
+                  </div>
+                </div>
+              </div>
+
+              <input
+                id="microAngleSlider"
+                type="range"
+                min="0"
+                max="180"
+                value="140"
+                class="w-full"
+              />
+
+              <!-- Calibrated Presets for Micro Pick Servo -->
+              <div class="grid grid-cols-2 gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onclick="setDebugServoPreset('micro', 100)"
+                  class="py-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-amber-400/60 text-[11px] font-mono font-semibold text-slate-200 transition active:scale-95"
+                >
+                  Pick Down (100°)
+                </button>
+                <button
+                  type="button"
+                  onclick="setDebugServoPreset('micro', 140)"
+                  class="py-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-amber-400/60 text-[11px] font-mono font-semibold text-slate-200 transition active:scale-95"
+                >
+                  Pick Up (140°)
+                </button>
+              </div>
+            </div>
+
+            <!-- Explicit Send Angles Button -->
+            <button
+              type="button"
+              onclick="sendAllDebugAngles()"
+              class="w-full py-2.5 px-4 rounded-xl font-bold text-xs sm:text-sm bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-[0_0_16px_rgba(245,158,11,0.3)] active:scale-[0.98] transition flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>
+              </svg>
+              <span>Sync Both Angles Now</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- 4. LIVE BLE CONSOLE / ACTIVITY LOG -->
+        <section class="bg-panel border border-panelBorder rounded-2xl p-5 shadow-xl flex-1 flex flex-col min-h-[260px]">
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center gap-2">
+              <span class="w-2 h-2 rounded-full bg-sky-400"></span>
+              <h2 class="text-sm font-bold uppercase tracking-wider text-slate-200">Live BLE Activity Log</h2>
+            </div>
+            <button
+              type="button"
+              onclick="clearConsole()"
+              class="text-xs font-medium text-slate-400 hover:text-white px-2 py-1 rounded hover:bg-slate-800 transition"
+            >
+              Clear
+            </button>
+          </div>
+
+          <div
+            id="bleConsole"
+            class="console-scroll flex-1 bg-chassis border border-slate-800/90 rounded-xl p-3 font-mono text-xs space-y-1.5 overflow-y-auto max-h-64"
+          >
+            <!-- Log entries injected by JS -->
+          </div>
+        </section>
+
+      </div>
+
+    <!-- Sheet Mode: timeline editor and score preview -->
+    <section id="sheetModePanel" class="col-span-full mt-6 w-full min-w-0 max-w-full bg-panel border border-panelBorder rounded-2xl p-5 sm:p-6 shadow-xl space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+        <div>
+          <div class="flex items-center gap-2">
+            <h2 class="text-lg font-bold text-white tracking-tight">Sheet Mode</h2>
+            <button type="button" class="tip-bubble" title="Each section lasts for its chosen number of full beats. BPM and upstrum behavior change when the next section begins." aria-label="Sheet Mode help">i</button>
+          </div>
+          <p class="text-xs text-slate-400 mt-1">Compose tempo and upstrum changes across the song, then send the complete score to your strummer.</p>
+        </div>
+        <div class="flex items-center gap-2 self-start">
+          <span id="sheetSectionCount" class="px-2.5 py-1 rounded-full bg-slate-900 border border-slate-700 text-[11px] font-mono text-slate-300">3 / 10 sections</span>
+          <span class="px-2.5 py-1 rounded-full bg-sky-500/10 border border-sky-500/30 text-[11px] font-mono text-sky-300">SHEET MODE</span>
+        </div>
+      </div>
+
+      <div class="grid min-w-0 grid-cols-1 xl:grid-cols-5 gap-5">
+        <div class="xl:col-span-2 min-w-0 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Song sections</h3>
+            <button id="addSheetSectionBtn" type="button" onclick="addSheetSection()" class="px-3 py-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 text-xs font-semibold transition">+ Add section</button>
+          </div>
+          <div id="sheetSections" class="space-y-2.5"></div>
+          <p class="text-[11px] leading-relaxed text-slate-500">
+            <button type="button" class="tip-bubble align-middle mr-1" title="Pauses happen before the next section. A beat-based pause uses this section's tempo; a seconds-based pause stays fixed. The final section has no pause." aria-label="Section settings help">i</button>
+            BPM is 20–200; duration is full down-up beats. Pauses can be set in beats or seconds.
+          </p>
+        </div>
+
+        <div class="xl:col-span-3 min-w-0 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Score preview</h3>
+              <p class="text-[11px] text-slate-500 mt-0.5">Each beat shows a downstroke and the return stroke.</p>
+            </div>
+            <div class="flex items-center gap-3 text-[10px] text-slate-400 shrink-0">
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-slate-900"></span>Down</span>
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-sky-500"></span>Upstrum</span>
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-slate-300"></span>Muted</span>
+            </div>
+          </div>
+          <div id="sheetScore" class="sheet-score rounded-xl p-3 sm:p-4 space-y-3 overflow-x-auto" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 sm:p-4 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="text-xs font-semibold text-slate-300">BLE command</span>
+            <button type="button" class="tip-bubble" title="Each section sends BPM:upstrum:beats:pause milliseconds. Existing three-field section commands remain supported." aria-label="BLE command format help">i</button>
+          </div>
+          <span id="sheetCommandLength" class="text-[10px] font-mono text-slate-500"></span>
+        </div>
+        <code id="sheetCommandPreview" class="block break-all font-mono text-xs leading-relaxed text-sky-300"></code>
+      </div>
+
+      <div class="space-y-2">
+        <button id="startSheetBtn" type="button" onclick="startSheetMode()" class="w-full py-3.5 px-5 rounded-xl font-bold text-sm sm:text-base bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-[0_0_24px_rgba(56,189,248,0.25)] active:scale-[0.99] transition flex items-center justify-center gap-2.5 cursor-pointer">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+          <span>Start Sheet Mode</span>
+        </button>
+        <p id="sheetModeHint" class="text-center text-[11px] text-slate-400">Connect BLE or enable Demo Mode before sending the score.</p>
+      </div>
+    </section>
+  </div>
+
+  <!-- JAVASCRIPT CONTROLLER LOGIC -->
+  <script src="./app.js"></script>
+</body>
+</html>
