@@ -2,11 +2,11 @@
 // 1. BLE CONFIGURATION & APPLICATION STATE
 // =========================================================================
 const BLE_CONFIG = {
-  deviceName: 'KOSHAN_EDD',
+  deviceName: 'KOSHAN',
   serviceUUID: '19b10000-e8f2-537e-4f6c-d104768a1214',
   commandCharUUID: '19b10001-e8f2-537e-4f6c-d104768a1214',
 };
-const MAX_BPM = 120;
+const MAX_BPM = 200;
 
 const state = {
   device: null,
@@ -22,14 +22,15 @@ const state = {
     { bpm: '120', upstrum: false, beats: '8', pause: '0', pauseUnit: 'beats' },
     { bpm: '90', upstrum: true, beats: '4', pause: '0', pauseUnit: 'beats' },
   ],
-  mainAngle: 00,      // 0 - 180 deg (Default MAIN_TOP ~-0°)
-  microAngle: 140,    // 0 - 180 deg (Default PICK_UP ~140°)
+  mainAngle: 0,       // 0 - 130 deg (firmware MAIN range)
+  microAngle: 144,    // 0 - 180 deg (firmware PICK_UP ~144°)
   currentMode: 'IDLE', // 'IDLE' | 'STANDARD' | 'SHEET' | 'DEBUG'
   metronomeTimer: null,
   beatIsDown: true,
   liveUpdateDebounce: null,
   debugAngleThrottle: null,
   lastSentDebugPayload: '',
+  notificationHandler: null,
 };
 
 const textEncoder = new TextEncoder();
@@ -90,7 +91,7 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 
   updateBpmUI(60, false);
-  updateDebugServoUI(30, 140, null);
+  updateDebugServoUI(0, 144, null);
   renderSheetEditor();
   refreshSheetPreview();
   el.sheetSections.addEventListener('input', handleSheetSectionInput);
@@ -223,8 +224,7 @@ async function connectBLE() {
     logMessage('SYS', `Scanning for BLE peripheral "${BLE_CONFIG.deviceName}"...`);
 
     state.device = await navigator.bluetooth.requestDevice({
-      filters: [{ name: 'KOSHAN_EDD' }],
-      optionalServices: ['19b10000-e8f2-537e-4f6c-d104768a1214'],
+      filters: [{ name: 'KOSHAN' }],
     });
 
     state.device.addEventListener('gattserverdisconnected', onDisconnected);
@@ -237,6 +237,18 @@ async function connectBLE() {
 
     logMessage('SYS', 'Binding Command Characteristic...');
     state.commandChar = await state.service.getCharacteristic(BLE_CONFIG.commandCharUUID);
+
+    if (state.commandChar.properties.notify) {
+      state.notificationHandler = (event) => {
+        const responseText = textDecoder.decode(event.target.value);
+        if (responseText) {
+          logMessage('RX', responseText);
+        }
+      };
+      await state.commandChar.startNotifications();
+      state.commandChar.addEventListener('characteristicvaluechanged', state.notificationHandler);
+      logMessage('SYS', 'Subscribed to command notifications.');
+    }
 
     setConnectionStatus('connected');
     logMessage('SYS', 'Connected to KOSHAN_EDD successfully!');
@@ -263,14 +275,24 @@ async function connectBLE() {
 }
 
 function disconnectBLE() {
+  if (state.commandChar && state.notificationHandler) {
+    state.commandChar.removeEventListener('characteristicvaluechanged', state.notificationHandler);
+  }
   if (state.device && state.device.gatt.connected) {
     state.device.gatt.disconnect();
   }
+  state.commandChar = null;
+  state.notificationHandler = null;
   setConnectionStatus('disconnected');
   logMessage('SYS', 'Disconnected from KOSHAN_EDD.');
 }
 
 function onDisconnected() {
+  if (state.commandChar && state.notificationHandler) {
+    state.commandChar.removeEventListener('characteristicvaluechanged', state.notificationHandler);
+  }
+  state.commandChar = null;
+  state.notificationHandler = null;
   setConnectionStatus('disconnected');
   logMessage('ERR', 'Bluetooth connection lost (KOSHAN_EDD disconnected).');
 }
@@ -312,21 +334,11 @@ async function sendBleCommand(commandString) {
       throw new Error('Command characteristic unavailable.');
     }
     const payload = textEncoder.encode(commandString);
-    await state.commandChar.writeValue(payload);
-
-    setTimeout(async () => {
-      try {
-        if (state.isConnected && state.commandChar) {
-          const responseBuffer = await state.commandChar.readValue();
-          const responseText = textDecoder.decode(responseBuffer);
-          if (responseText && responseText !== commandString) {
-            logMessage('RX', responseText);
-          }
-        }
-      } catch (e) {
-        // Ignore transient read overlap
-      }
-    }, 80);
+    if (typeof state.commandChar.writeValueWithResponse === 'function') {
+      await state.commandChar.writeValueWithResponse(payload);
+    } else {
+      await state.commandChar.writeValue(payload);
+    }
 
     return true;
   } catch (err) {
@@ -432,10 +444,10 @@ async function startSheetMode() {
 // =========================================================================
 // 6B. DEBUG MODE MANUAL SERVO ANGLE CONTROLS
 // =========================================================================
-function clampAngle(val, fallback = 90) {
+function clampAngle(val, fallback = 90, maximum = 180) {
   const parsed = parseInt(val, 10);
   if (isNaN(parsed)) return fallback;
-  return Math.min(180, Math.max(0, parsed));
+  return Math.min(maximum, Math.max(0, parsed));
 }
 
 // Maps 0-180° to the Arduino GuitarServo range (540 - 2560 µs)
@@ -444,7 +456,7 @@ function angleToMicroseconds(angle) {
 }
 
 function updateDebugServoUI(newMainAngle, newMicroAngle, changedServo = null) {
-  state.mainAngle = clampAngle(newMainAngle, state.mainAngle);
+  state.mainAngle = clampAngle(newMainAngle, state.mainAngle, 130);
   state.microAngle = clampAngle(newMicroAngle, state.microAngle);
 
   // Sync sliders and numeric inputs
