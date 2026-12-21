@@ -1,11 +1,29 @@
+/*
+  EDD 2026 - 2027
+  Team #9 — KOSHAN Web Bluetooth Controller
+  Members: Ethan Wellner, Kiersten Cygal, Joshua Reyes
+
+  Improvements:
+  - Adds `optionalServices` to requestDevice() to fix the post-connect SecurityError in Edge/Chrome.
+  - Serializes all GATT writes/reads through a queue to prevent "GATT operation already in progress" errors.
+  - Reads back firmware acknowledgments (OK:/ERR:) after writes when notifications are not enabled.
+  - Supports automatic reconnection with backoff when the Arduino restarts BLE advertising.
+  - Cancels pending debounced/throttled commands before STOP and completes Sheet/Metronome UI helpers.
+*/
+
 // =========================================================================
-// 1. BLE CONFIGURATION & APPLICATION STATE
+// 1. CONFIGURATION, STATE & DOM REFERENCES
 // =========================================================================
+
 const BLE_CONFIG = {
   deviceName: 'KOSHAN',
   serviceUUID: '19b10000-e8f2-537e-4f6c-d104768a1214',
   commandCharUUID: '19b10001-e8f2-537e-4f6c-d104768a1214',
+  maxPayloadBytes: 256,
+  readAfterWriteDelayMs: 45,
+  reconnectDelaysMs: [800, 1500, 2500],
 };
+
 const MAX_BPM = 200;
 
 const state = {
@@ -14,7 +32,13 @@ const state = {
   service: null,
   commandChar: null,
   isConnected: false,
+  isConnecting: false,
   isDemoMode: false,
+  userInitiatedDisconnect: false,
+  reconnectAttempt: 0,
+  reconnectTimer: null,
+
+  // Strumming & sheet state
   bpm: 60,
   playUpstrum: false, // false = 0, true = 1
   sheetSections: [
@@ -22,15 +46,23 @@ const state = {
     { bpm: '120', upstrum: false, beats: '8', pause: '0', pauseUnit: 'beats' },
     { bpm: '90', upstrum: true, beats: '4', pause: '0', pauseUnit: 'beats' },
   ],
-  mainAngle: 0,       // 0 - 130 deg (firmware MAIN range)
-  microAngle: 144,    // 0 - 180 deg (firmware PICK_UP ~144°)
+
+  // Debug servo state
+  mainAngle: 0,    // 0 - 130 deg (firmware MAIN range)
+  microAngle: 144, // 0 - 180 deg (firmware PICK_UP ~144°)
+
+  // Operating mode & UI timers
   currentMode: 'IDLE', // 'IDLE' | 'STANDARD' | 'SHEET' | 'DEBUG'
   metronomeTimer: null,
   beatIsDown: true,
   liveUpdateDebounce: null,
   debugAngleThrottle: null,
-  lastSentDebugPayload: '',
+  pendingDebugTargets: new Set(),
+  lastSentDebugPayload: { main: '', micro: '' },
+
+  // BLE event listeners & serialized GATT operation chain
   notificationHandler: null,
+  gattChain: Promise.resolve(),
 };
 
 const textEncoder = new TextEncoder();
@@ -81,29 +113,49 @@ const el = {
 // =========================================================================
 // 2. INITIALIZATION & ENVIRONMENT CHECK
 // =========================================================================
+
 window.addEventListener('DOMContentLoaded', () => {
   if (!('bluetooth' in navigator)) {
-    el.envNoticeText.innerHTML =
-      '<span class="text-amber-300 font-semibold">Web Bluetooth API not detected</span> in this browser/context. Use <strong class="text-white">Chrome or Edge</strong> standalone, or click <strong class="text-amber-300">Demo Mode</strong> to simulate hardware.';
+    if (el.envNoticeText) {
+      el.envNoticeText.innerHTML =
+        '<span class="text-amber-300 font-semibold">Web Bluetooth API not detected</span> in this browser/context. Use <strong class="text-white">Chrome or Edge</strong> standalone, or click <strong class="text-amber-300">Demo Mode</strong> to simulate hardware.';
+    }
     logMessage('SYS', 'Web Bluetooth unavailable in this environment. Demo Mode ready.');
+  } else if (!window.isSecureContext) {
+    if (el.envNoticeText) {
+      el.envNoticeText.innerHTML =
+        '<span class="text-amber-300 font-semibold">Insecure context detected.</span> Serve this page over <strong class="text-white">HTTPS or localhost</strong> to use Web Bluetooth.';
+    }
+    logMessage('ERR', 'Page is not in a secure context (HTTPS or localhost required for Web Bluetooth).');
   } else {
-    logMessage('SYS', 'Web Bluetooth API ready. Power on KOSHAN_EDD and click "Connect BLE".');
+    logMessage('SYS', `Web Bluetooth API ready. Power on ${BLE_CONFIG.deviceName} and click "Connect BLE".`);
   }
 
   updateBpmUI(60, false);
   updateDebugServoUI(0, 144, null);
   renderSheetEditor();
   refreshSheetPreview();
-  el.sheetSections.addEventListener('input', handleSheetSectionInput);
-  el.sheetSections.addEventListener('change', handleSheetSectionInput);
+
+  if (el.sheetSections) {
+    el.sheetSections.addEventListener('input', handleSheetSectionInput);
+    el.sheetSections.addEventListener('change', handleSheetSectionInput);
+  }
 });
 
 // =========================================================================
-// 3. LOGGING UTILITY
+// 3. LOGGING & SMALL UTILITIES
 // =========================================================================
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function logMessage(type, message) {
+  if (!el.bleConsole) return;
+
   const now = new Date();
-  const timestamp = now.toTimeString().split(' ')[0] + '.' + String(now.getMilliseconds()).padStart(3, '0');
+  const timestamp =
+    now.toTimeString().split(' ')[0] + '.' + String(now.getMilliseconds()).padStart(3, '0');
 
   const row = document.createElement('div');
   row.className = 'flex items-start gap-2 leading-relaxed border-b border-slate-900/80 pb-1';
@@ -128,7 +180,7 @@ function logMessage(type, message) {
   row.innerHTML = `
     <span class="text-slate-500 shrink-0">[${timestamp}]</span>
     <span class="${badgeClass} shrink-0 w-7">${type}</span>
-    <span class="${msgClass} break-all">${escapeHtml(message)}</span>
+    <span class="${msgClass} break-all">${escapeHtml(String(message))}</span>
   `;
 
   el.bleConsole.appendChild(row);
@@ -136,6 +188,7 @@ function logMessage(type, message) {
 }
 
 function clearConsole() {
+  if (!el.bleConsole) return;
   el.bleConsole.innerHTML = '';
   logMessage('SYS', 'Console cleared.');
 }
@@ -144,29 +197,56 @@ function escapeHtml(str) {
   return str
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function clearPendingControlTimers() {
+  clearTimeout(state.liveUpdateDebounce);
+  state.liveUpdateDebounce = null;
+
+  clearTimeout(state.debugAngleThrottle);
+  state.debugAngleThrottle = null;
+  state.pendingDebugTargets.clear();
+}
+
+function cancelPendingReconnect() {
+  if (state.reconnectTimer) {
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+  }
+  state.reconnectAttempt = 0;
 }
 
 // =========================================================================
-// 4. WEB BLUETOOTH CONNECTION & DEMO MODE
+// 4. WEB BLUETOOTH CONNECTION, AUTO-RECONNECT & DEMO MODE
 // =========================================================================
+
 function setConnectionStatus(status) {
   if (status === 'connected') {
     state.isConnected = true;
-    el.statusDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.9)]';
+    state.isConnecting = false;
+    el.statusDot.className =
+      'w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.9)]';
     el.statusText.textContent = state.isDemoMode ? 'Connected (Demo)' : 'Connected';
     el.statusText.className = 'text-emerald-300';
     el.connectBtnText.textContent = 'Disconnect';
     el.connectBtn.className =
       'flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-500/40 active:scale-95 transition cursor-pointer';
-  } else if (status === 'connecting') {
+  } else if (status === 'connecting' || status === 'reconnecting') {
+    state.isConnected = false;
+    state.isConnecting = true;
     el.statusDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping';
-    el.statusText.textContent = 'Connecting...';
+    el.statusText.textContent = status === 'reconnecting' ? 'Reconnecting...' : 'Connecting...';
     el.statusText.className = 'text-amber-300';
-    el.connectBtnText.textContent = 'Connecting...';
+    el.connectBtnText.textContent = status === 'reconnecting' ? 'Cancel' : 'Connecting...';
+    el.connectBtn.className =
+      'flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40 active:scale-95 transition cursor-pointer';
   } else {
     state.isConnected = false;
-    el.statusDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.8)]';
+    state.isConnecting = false;
+    el.statusDot.className =
+      'w-2.5 h-2.5 rounded-full bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.8)]';
     el.statusText.textContent = 'Disconnected';
     el.statusText.className = 'text-slate-300';
     el.connectBtnText.textContent = 'Connect BLE';
@@ -178,7 +258,7 @@ function setConnectionStatus(status) {
 }
 
 function toggleDemoMode() {
-  if (state.isConnected && !state.isDemoMode) {
+  if ((state.isConnected || state.isConnecting) && !state.isDemoMode) {
     disconnectBLE();
   }
 
@@ -189,7 +269,7 @@ function toggleDemoMode() {
     el.demoModeBtn.className =
       'px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold border border-amber-400 bg-amber-500/25 text-amber-200 shadow-[0_0_15px_rgba(245,158,11,0.3)] active:scale-95 transition';
     setConnectionStatus('connected');
-    logMessage('SYS', 'Simulated Demo Mode enabled. Virtual KOSHAN_EDD connected.');
+    logMessage('SYS', `Simulated Demo Mode enabled. Virtual ${BLE_CONFIG.deviceName} connected.`);
     logMessage('RX', 'IDLE');
   } else {
     el.demoModeBtn.textContent = 'Demo Mode: OFF';
@@ -206,10 +286,85 @@ async function handleConnectionClick() {
     return;
   }
 
-  if (state.isConnected) {
+  if (state.isConnected || state.isConnecting || state.reconnectTimer) {
     disconnectBLE();
   } else {
     await connectBLE();
+  }
+}
+
+function cleanupCharacteristicListener() {
+  if (state.commandChar && state.notificationHandler) {
+    try {
+      state.commandChar.removeEventListener(
+        'characteristicvaluechanged',
+        state.notificationHandler
+      );
+    } catch (_) {
+      // Ignore cleanup errors on already-dropped GATT sessions
+    }
+  }
+  state.commandChar = null;
+  state.service = null;
+  state.server = null;
+  state.notificationHandler = null;
+}
+
+/**
+ * Connects to a BluetoothDevice's GATT server, discovers the KOSHAN service
+ * and command characteristic, and reads the initial characteristic value.
+ */
+async function connectToDeviceGatt(device, isReconnect = false) {
+  logMessage(
+    'SYS',
+    `${isReconnect ? 'Reconnecting' : 'Connecting'} to GATT server on ${device.name || BLE_CONFIG.deviceName}...`
+  );
+
+  const server = await device.gatt.connect();
+  state.server = server;
+
+  logMessage('SYS', 'Discovering Guitar Strummer Service...');
+  const service = await server.getPrimaryService(BLE_CONFIG.serviceUUID);
+  state.service = service;
+
+  logMessage('SYS', 'Binding Command Characteristic...');
+  const commandChar = await service.getCharacteristic(BLE_CONFIG.commandCharUUID);
+  state.commandChar = commandChar;
+
+  // Subscribe to notifications if the firmware exposes BLENotify
+  if (commandChar.properties.notify) {
+    state.notificationHandler = (event) => {
+      const responseText = textDecoder.decode(event.target.value).trim();
+      if (responseText) {
+        logMessage('RX', responseText);
+      }
+    };
+    await commandChar.startNotifications();
+    commandChar.addEventListener('characteristicvaluechanged', state.notificationHandler);
+    logMessage('SYS', 'Subscribed to command notifications.');
+  }
+
+  // Reset the GATT queue for the fresh connection
+  state.gattChain = Promise.resolve();
+  state.reconnectAttempt = 0;
+
+  setConnectionStatus('connected');
+  logMessage(
+    'SYS',
+    `${isReconnect ? 'Reconnected to' : 'Connected to'} ${device.name || BLE_CONFIG.deviceName} successfully!`
+  );
+
+  // Read initial firmware state ("IDLE") if readable
+  if (commandChar.properties.read) {
+    try {
+      const initialVal = await enqueueGattOperation(() => commandChar.readValue());
+      const decoded = textDecoder.decode(initialVal).trim();
+      if (decoded) {
+        logMessage('RX', decoded);
+      }
+    } catch (_) {
+      // Non-fatal if initial read is not immediately ready
+    }
   }
 }
 
@@ -219,90 +374,149 @@ async function connectBLE() {
     return;
   }
 
+  if (!window.isSecureContext) {
+    logMessage('ERR', 'Web Bluetooth requires HTTPS or http://localhost.');
+    return;
+  }
+
+  cancelPendingReconnect();
+  state.userInitiatedDisconnect = false;
+
   try {
     setConnectionStatus('connecting');
     logMessage('SYS', `Scanning for BLE peripheral "${BLE_CONFIG.deviceName}"...`);
 
-    state.device = await navigator.bluetooth.requestDevice({
-      filters: [{ name: 'KOSHAN' }],
+    // CRITICAL FIX: Include `optionalServices: [BLE_CONFIG.serviceUUID]` so Edge/Chrome
+    // authorizes access to guitarService after matching the device by name.
+    const selectedDevice = await navigator.bluetooth.requestDevice({
+      filters: [
+        { name: BLE_CONFIG.deviceName, services: [BLE_CONFIG.serviceUUID] },
+        { name: BLE_CONFIG.deviceName },
+      ],
+      optionalServices: [BLE_CONFIG.serviceUUID],
     });
 
+    // Avoid duplicate disconnect listeners if re-selecting the same device
+    if (state.device) {
+      state.device.removeEventListener('gattserverdisconnected', onDisconnected);
+    }
+
+    state.device = selectedDevice;
     state.device.addEventListener('gattserverdisconnected', onDisconnected);
 
-    logMessage('SYS', `Connecting to GATT server on ${state.device.name}...`);
-    state.server = await state.device.gatt.connect();
-
-    logMessage('SYS', 'Discovering Guitar Strummer Service...');
-    state.service = await state.server.getPrimaryService(BLE_CONFIG.serviceUUID);
-
-    logMessage('SYS', 'Binding Command Characteristic...');
-    state.commandChar = await state.service.getCharacteristic(BLE_CONFIG.commandCharUUID);
-
-    if (state.commandChar.properties.notify) {
-      state.notificationHandler = (event) => {
-        const responseText = textDecoder.decode(event.target.value);
-        if (responseText) {
-          logMessage('RX', responseText);
-        }
-      };
-      await state.commandChar.startNotifications();
-      state.commandChar.addEventListener('characteristicvaluechanged', state.notificationHandler);
-      logMessage('SYS', 'Subscribed to command notifications.');
-    }
-
-    setConnectionStatus('connected');
-    logMessage('SYS', 'Connected to KOSHAN_EDD successfully!');
-
-    try {
-      const initialVal = await state.commandChar.readValue();
-      const decoded = textDecoder.decode(initialVal);
-      if (decoded) {
-        logMessage('RX', decoded);
-      }
-    } catch (readErr) {
-      // Non-fatal if initial read isn't ready
-    }
+    await connectToDeviceGatt(state.device, false);
   } catch (error) {
+    cleanupCharacteristicListener();
     setConnectionStatus('disconnected');
+
     if (error.name === 'NotFoundError') {
       logMessage('SYS', 'Device selection cancelled by user.');
     } else if (error.name === 'SecurityError') {
-      logMessage('ERR', 'Blocked by browser/iframe permissions policy. Open standalone over HTTPS or use Demo Mode.');
+      // Always display the real browser error message so GATT permission issues aren't masked
+      logMessage('ERR', `SecurityError: ${error.message}`);
     } else {
-      logMessage('ERR', `Connection failed: ${error.message}`);
+      logMessage('ERR', `Connection failed (${error.name}): ${error.message}`);
     }
   }
 }
 
 function disconnectBLE() {
-  if (state.commandChar && state.notificationHandler) {
-    state.commandChar.removeEventListener('characteristicvaluechanged', state.notificationHandler);
+  state.userInitiatedDisconnect = true;
+  cancelPendingReconnect();
+  clearPendingControlTimers();
+  cleanupCharacteristicListener();
+
+  if (state.device) {
+    state.device.removeEventListener('gattserverdisconnected', onDisconnected);
+    if (state.device.gatt && state.device.gatt.connected) {
+      state.device.gatt.disconnect();
+    }
   }
-  if (state.device && state.device.gatt.connected) {
-    state.device.gatt.disconnect();
-  }
-  state.commandChar = null;
-  state.notificationHandler = null;
+
   setConnectionStatus('disconnected');
-  logMessage('SYS', 'Disconnected from KOSHAN_EDD.');
+  logMessage('SYS', `Disconnected from ${BLE_CONFIG.deviceName}.`);
 }
 
 function onDisconnected() {
-  if (state.commandChar && state.notificationHandler) {
-    state.commandChar.removeEventListener('characteristicvaluechanged', state.notificationHandler);
+  clearPendingControlTimers();
+  cleanupCharacteristicListener();
+
+  if (state.userInitiatedDisconnect || state.isDemoMode) {
+    setConnectionStatus('disconnected');
+    return;
   }
-  state.commandChar = null;
-  state.notificationHandler = null;
-  setConnectionStatus('disconnected');
-  logMessage('ERR', 'Bluetooth connection lost (KOSHAN_EDD disconnected).');
+
+  setOperatingMode('IDLE');
+  logMessage('ERR', `Bluetooth connection lost (${BLE_CONFIG.deviceName} disconnected).`);
+
+  // Attempt automatic reconnection while the Arduino finishes its 300 ms re-advertise cycle
+  scheduleAutoReconnect();
+}
+
+function scheduleAutoReconnect() {
+  if (!state.device || state.userInitiatedDisconnect || state.isDemoMode) {
+    setConnectionStatus('disconnected');
+    return;
+  }
+
+  if (state.reconnectAttempt >= BLE_CONFIG.reconnectDelaysMs.length) {
+    cancelPendingReconnect();
+    setConnectionStatus('disconnected');
+    logMessage('ERR', 'Auto-reconnect failed. Click "Connect BLE" once KOSHAN is advertising.');
+    return;
+  }
+
+  const delayMs = BLE_CONFIG.reconnectDelaysMs[state.reconnectAttempt];
+  const attemptNum = state.reconnectAttempt + 1;
+  state.reconnectAttempt += 1;
+
+  setConnectionStatus('reconnecting');
+  logMessage(
+    'SYS',
+    `Waiting ${delayMs} ms for ${BLE_CONFIG.deviceName} to re-advertise (reconnect attempt ${attemptNum}/${BLE_CONFIG.reconnectDelaysMs.length})...`
+  );
+
+  state.reconnectTimer = setTimeout(async () => {
+    state.reconnectTimer = null;
+
+    if (state.userInitiatedDisconnect || !state.device) {
+      setConnectionStatus('disconnected');
+      return;
+    }
+
+    try {
+      await connectToDeviceGatt(state.device, true);
+    } catch (err) {
+      logMessage('ERR', `Reconnect attempt ${attemptNum} failed: ${err.message}`);
+      scheduleAutoReconnect();
+    }
+  }, delayMs);
 }
 
 // =========================================================================
-// 5. BLE COMMAND TRANSMISSION & SIMULATED RESPONSE
+// 5. SERIALIZED BLE COMMAND QUEUE & RESPONSE READBACK
 // =========================================================================
+
+/**
+ * Ensures only one Web Bluetooth GATT operation executes at a time.
+ * Windows/Edge throws "GATT operation already in progress" if calls overlap.
+ */
+function enqueueGattOperation(operationFn) {
+  const resultPromise = state.gattChain.then(() => operationFn());
+  // Keep the queue alive even if one operation rejects
+  state.gattChain = resultPromise.catch(() => {});
+  return resultPromise;
+}
+
 async function sendBleCommand(commandString) {
   if (!state.isConnected) {
     logMessage('ERR', `Cannot send "${commandString}" — not connected. Connect BLE or enable Demo Mode.`);
+    return false;
+  }
+
+  const payload = textEncoder.encode(commandString);
+  if (payload.length > BLE_CONFIG.maxPayloadBytes) {
+    logMessage('ERR', `Command exceeds ${BLE_CONFIG.maxPayloadBytes}-byte BLE limit (${payload.length} bytes).`);
     return false;
   }
 
@@ -328,16 +542,37 @@ async function sendBleCommand(commandString) {
     return true;
   }
 
-  // Real Web Bluetooth Write
+  // Real Web Bluetooth Write (serialized)
   try {
-    if (!state.commandChar) {
-      throw new Error('Command characteristic unavailable.');
-    }
-    const payload = textEncoder.encode(commandString);
-    if (typeof state.commandChar.writeValueWithResponse === 'function') {
-      await state.commandChar.writeValueWithResponse(payload);
-    } else {
-      await state.commandChar.writeValue(payload);
+    const responseText = await enqueueGattOperation(async () => {
+      if (!state.commandChar || !state.device || !state.device.gatt.connected) {
+        throw new Error('Command characteristic unavailable (device not connected).');
+      }
+
+      if (typeof state.commandChar.writeValueWithResponse === 'function') {
+        await state.commandChar.writeValueWithResponse(payload);
+      } else {
+        await state.commandChar.writeValue(payload);
+      }
+
+      // Firmware uses BLERead | BLEWrite and writes OK:/ERR: back to commandChar.
+      // Read back the acknowledgment if notifications are not supported.
+      if (!state.commandChar.properties.notify && state.commandChar.properties.read) {
+        await sleep(BLE_CONFIG.readAfterWriteDelayMs);
+        if (state.commandChar && state.device && state.device.gatt.connected) {
+          const ackVal = await state.commandChar.readValue();
+          return textDecoder.decode(ackVal).trim();
+        }
+      }
+
+      return '';
+    });
+
+    if (responseText && responseText !== commandString) {
+      logMessage(responseText.startsWith('ERR:') ? 'ERR' : 'RX', responseText);
+      if (responseText.startsWith('ERR:')) {
+        return false;
+      }
     }
 
     return true;
@@ -348,8 +583,9 @@ async function sendBleCommand(commandString) {
 }
 
 // =========================================================================
-// 6. STANDARD MODE, DEBUG MODE & STOP HANDLERS
+// 6. STANDARD MODE, DEBUG MODE, SHEET MODE & STOP HANDLERS
 // =========================================================================
+
 function setOperatingMode(mode) {
   state.currentMode = mode;
 
@@ -388,7 +624,7 @@ function setOperatingMode(mode) {
   }
 }
 
-async function startOrUpdateStandardMode(explicitStart = true) {
+async function startOrUpdateStandardMode() {
   const clampedBpm = clampBpm(state.bpm);
   updateBpmUI(clampedBpm, false);
 
@@ -402,14 +638,17 @@ async function startOrUpdateStandardMode(explicitStart = true) {
 }
 
 async function sendDebugCommand() {
+  clearPendingControlTimers();
   const success = await sendBleCommand('DBG');
   if (success) {
-    state.lastSentDebugPayload = '';
+    state.lastSentDebugPayload = { main: '', micro: '' };
     setOperatingMode('DEBUG');
   }
 }
 
 async function sendStopCommand() {
+  // Cancel any pending debounced BPM or debug slider writes before stopping
+  clearPendingControlTimers();
   const success = await sendBleCommand('STOP');
   if (success) {
     setOperatingMode('IDLE');
@@ -425,18 +664,20 @@ async function startSheetMode() {
   }
 
   const command = buildSheetCommand();
-  if (textEncoder.encode(command).length > 256) {
-    el.sheetModeHint.textContent = 'This score exceeds the controller’s 256-byte BLE command limit.';
+  if (textEncoder.encode(command).length > BLE_CONFIG.maxPayloadBytes) {
+    el.sheetModeHint.textContent = `This score exceeds the controller’s ${BLE_CONFIG.maxPayloadBytes}-byte BLE command limit.`;
     el.sheetModeHint.className = 'text-center text-[11px] text-rose-300';
     return;
   }
 
+  clearPendingControlTimers();
   const success = await sendBleCommand(command);
   if (success) {
     state.bpm = Number(state.sheetSections[0].bpm);
     state.playUpstrum = state.sheetSections[0].upstrum;
     setOperatingMode('SHEET');
-    el.sheetModeHint.textContent = 'Sheet sent. The controller will advance through each section automatically.';
+    el.sheetModeHint.textContent =
+      'Sheet sent. The controller will advance through each section automatically.';
     el.sheetModeHint.className = 'text-center text-[11px] text-emerald-300';
   }
 }
@@ -444,9 +685,10 @@ async function startSheetMode() {
 // =========================================================================
 // 6B. DEBUG MODE MANUAL SERVO ANGLE CONTROLS
 // =========================================================================
+
 function clampAngle(val, fallback = 90, maximum = 180) {
   const parsed = parseInt(val, 10);
-  if (isNaN(parsed)) return fallback;
+  if (Number.isNaN(parsed)) return fallback;
   return Math.min(maximum, Math.max(0, parsed));
 }
 
@@ -457,7 +699,7 @@ function angleToMicroseconds(angle) {
 
 function updateDebugServoUI(newMainAngle, newMicroAngle, changedServo = null) {
   state.mainAngle = clampAngle(newMainAngle, state.mainAngle, 130);
-  state.microAngle = clampAngle(newMicroAngle, state.microAngle);
+  state.microAngle = clampAngle(newMicroAngle, state.microAngle, 180);
 
   // Sync sliders and numeric inputs
   el.mainAngleSlider.value = state.mainAngle;
@@ -471,8 +713,12 @@ function updateDebugServoUI(newMainAngle, newMicroAngle, changedServo = null) {
   // Rotate 2D SVG preview arms (-90° at 0° to +90° at 180°)
   const mainSvgRot = state.mainAngle - 90;
   const microSvgRot = state.microAngle - 90;
-  el.mainServoArmSvg.setAttribute('transform', `rotate(${mainSvgRot} 34 46)`);
-  el.microServoArmSvg.setAttribute('transform', `rotate(${microSvgRot} 88 46)`);
+  if (el.mainServoArmSvg) {
+    el.mainServoArmSvg.setAttribute('transform', `rotate(${mainSvgRot} 34 46)`);
+  }
+  if (el.microServoArmSvg) {
+    el.microServoArmSvg.setAttribute('transform', `rotate(${microSvgRot} 88 46)`);
+  }
 
   if (changedServo && state.currentMode === 'DEBUG' && state.isConnected) {
     scheduleThrottledDebugSend(changedServo);
@@ -480,30 +726,36 @@ function updateDebugServoUI(newMainAngle, newMicroAngle, changedServo = null) {
 }
 
 function scheduleThrottledDebugSend(servoTarget) {
+  state.pendingDebugTargets.add(servoTarget);
   if (state.debugAngleThrottle) return;
 
-  state.debugAngleThrottle = setTimeout(() => {
+  state.debugAngleThrottle = setTimeout(async () => {
     state.debugAngleThrottle = null;
-    sendSingleServoAngle(servoTarget, false);
-  }, 90);
+    const targetsToSend = Array.from(state.pendingDebugTargets);
+    state.pendingDebugTargets.clear();
+
+    for (const target of targetsToSend) {
+      await sendSingleServoAngle(target, false);
+    }
+  }, 110);
 }
 
 async function sendSingleServoAngle(servoTarget, forceSend = false) {
   const payload =
     servoTarget === 'main' ? `MAIN,${state.mainAngle}` : `PICK,${state.microAngle}`;
 
-  if (!forceSend && payload === state.lastSentDebugPayload) {
+  if (!forceSend && payload === state.lastSentDebugPayload[servoTarget]) {
     return;
   }
-  state.lastSentDebugPayload = payload;
+
+  state.lastSentDebugPayload[servoTarget] = payload;
   await sendBleCommand(payload);
 }
 
 async function sendAllDebugAngles() {
+  // Serialized by the GATT queue—no overlapping writes
   await sendSingleServoAngle('main', true);
-  setTimeout(() => {
-    sendSingleServoAngle('micro', true);
-  }, 110);
+  await sendSingleServoAngle('micro', true);
 }
 
 function setDebugServoPreset(servoTarget, targetAngle) {
@@ -512,34 +764,44 @@ function setDebugServoPreset(servoTarget, targetAngle) {
   } else {
     updateDebugServoUI(state.mainAngle, targetAngle, null);
   }
+
   if (state.currentMode === 'DEBUG') {
     sendSingleServoAngle(servoTarget, true);
   }
 }
 
 // Event listeners for Main & Micro Servo Sliders and Inputs
-el.mainAngleSlider.addEventListener('input', (e) => {
-  updateDebugServoUI(e.target.value, state.microAngle, 'main');
-});
+if (el.mainAngleSlider) {
+  el.mainAngleSlider.addEventListener('input', (e) => {
+    updateDebugServoUI(e.target.value, state.microAngle, 'main');
+  });
+}
 
-el.mainAngleInput.addEventListener('change', (e) => {
-  updateDebugServoUI(e.target.value, state.microAngle, 'main');
-});
+if (el.mainAngleInput) {
+  el.mainAngleInput.addEventListener('change', (e) => {
+    updateDebugServoUI(e.target.value, state.microAngle, 'main');
+  });
+}
 
-el.microAngleSlider.addEventListener('input', (e) => {
-  updateDebugServoUI(state.mainAngle, e.target.value, 'micro');
-});
+if (el.microAngleSlider) {
+  el.microAngleSlider.addEventListener('input', (e) => {
+    updateDebugServoUI(state.mainAngle, e.target.value, 'micro');
+  });
+}
 
-el.microAngleInput.addEventListener('change', (e) => {
-  updateDebugServoUI(state.mainAngle, e.target.value, 'micro');
-});
+if (el.microAngleInput) {
+  el.microAngleInput.addEventListener('change', (e) => {
+    updateDebugServoUI(state.mainAngle, e.target.value, 'micro');
+  });
+}
 
 // =========================================================================
-// 7. BPM & UPSTRUM CONTROLS (WITH LIVE AUTO-UPDATE)
+// 7. BPM, UPSTRUM & METRONOME VISUAL CONTROLS
 // =========================================================================
+
 function clampBpm(val) {
   const parsed = parseInt(val, 10);
-  if (isNaN(parsed)) return 60;
+  if (Number.isNaN(parsed)) return 60;
   return Math.min(MAX_BPM, Math.max(20, parsed));
 }
 
@@ -569,23 +831,30 @@ function updateBpmUI(newBpm, triggerLiveUpdate = true) {
     if (triggerLiveUpdate && state.isConnected) {
       clearTimeout(state.liveUpdateDebounce);
       state.liveUpdateDebounce = setTimeout(() => {
-        startOrUpdateStandardMode(false);
-      }, 180);
+        state.liveUpdateDebounce = null;
+        if (state.currentMode === 'STANDARD' && state.isConnected) {
+          startOrUpdateStandardMode();
+        }
+      }, 200);
     }
   }
 }
 
 function setBpmPreset(bpmVal) {
-  updateBpmUI(bpmVal, true);
+  updateBpmUI(clampBpm(bpmVal), true);
 }
 
-el.bpmSlider.addEventListener('input', (e) => {
-  updateBpmUI(clampBpm(e.target.value), true);
-});
+if (el.bpmSlider) {
+  el.bpmSlider.addEventListener('input', (e) => {
+    updateBpmUI(clampBpm(e.target.value), true);
+  });
+}
 
-el.bpmInput.addEventListener('change', (e) => {
-  updateBpmUI(clampBpm(e.target.value), true);
-});
+if (el.bpmInput) {
+  el.bpmInput.addEventListener('change', (e) => {
+    updateBpmUI(clampBpm(e.target.value), true);
+  });
+}
 
 function toggleUpstrum() {
   state.playUpstrum = !state.playUpstrum;
@@ -614,65 +883,125 @@ function toggleUpstrum() {
 
   // Immediately push updated STD command if Standard Mode is actively running
   if (state.currentMode === 'STANDARD' && state.isConnected) {
-    startOrUpdateStandardMode(false);
+    startOrUpdateStandardMode();
+  }
+}
+
+function startMetronomeVisual() {
+  stopMetronomeVisual();
+
+  const halfBeatMs = Math.max(100, Math.round(60000 / state.bpm / 2));
+  state.beatIsDown = true;
+
+  const pulseTick = () => {
+    if (!el.beatRing || !el.beatCore || !el.beatDirectionLabel) return;
+
+    if (state.beatIsDown) {
+      el.beatRing.classList.add('scale-110', 'border-sky-400');
+      el.beatRing.classList.remove('border-emerald-400', 'border-slate-700');
+      el.beatCore.classList.add('bg-sky-400');
+      el.beatCore.classList.remove('bg-emerald-400', 'bg-slate-600');
+      el.beatDirectionLabel.textContent = 'DOWNSTRUM ↓';
+    } else if (state.playUpstrum) {
+      el.beatRing.classList.add('scale-105', 'border-emerald-400');
+      el.beatRing.classList.remove('scale-110', 'border-sky-400', 'border-slate-700');
+      el.beatCore.classList.add('bg-emerald-400');
+      el.beatCore.classList.remove('bg-sky-400', 'bg-slate-600');
+      el.beatDirectionLabel.textContent = 'UPSTRUM ↑';
+    } else {
+      el.beatRing.classList.remove('scale-110', 'scale-105', 'border-sky-400', 'border-emerald-400');
+      el.beatRing.classList.add('border-slate-700');
+      el.beatCore.classList.remove('bg-sky-400', 'bg-emerald-400');
+      el.beatCore.classList.add('bg-slate-600');
+      el.beatDirectionLabel.textContent = 'RETURN (SILENT) ↑';
+    }
+
+    state.beatIsDown = !state.beatIsDown;
+  };
+
+  pulseTick();
+  state.metronomeTimer = setInterval(pulseTick, halfBeatMs);
+}
+
+function stopMetronomeVisual() {
+  if (state.metronomeTimer) {
+    clearInterval(state.metronomeTimer);
+    state.metronomeTimer = null;
+  }
+
+  if (el.beatRing) {
+    el.beatRing.classList.remove('scale-110', 'scale-105', 'border-sky-400', 'border-emerald-400');
+    el.beatRing.classList.add('border-slate-700');
+  }
+  if (el.beatCore) {
+    el.beatCore.classList.remove('bg-sky-400', 'bg-emerald-400');
+    el.beatCore.classList.add('bg-slate-600');
+  }
+  if (el.beatDirectionLabel) {
+    el.beatDirectionLabel.textContent = 'IDLE';
   }
 }
 
 // =========================================================================
 // 7B. SHEET MODE EDITOR & SCORE PREVIEW
 // =========================================================================
+
 function renderSheetEditor() {
-  el.sheetSections.innerHTML = state.sheetSections.map((section, index) => {
-    const hasNextSection = index < state.sheetSections.length - 1;
-    const pauseControl = hasNextSection
-      ? `
-        <label class="sheet-pause-control block text-[10px] uppercase tracking-wider text-slate-400">
-          Pause before next
-          <span class="mt-1 flex items-center rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 focus-within:border-sky-400">
-            <input type="number" min="0" max="32767" step="${section.pauseUnit === 'seconds' ? '0.1' : '1'}" value="${escapeHtml(String(section.pause))}" data-section-index="${index}" data-field="pause" class="w-full min-w-0 bg-transparent font-mono text-sm font-bold text-white focus:outline-none" aria-label="Section ${index + 1} pause duration">
-            <select data-section-index="${index}" data-field="pauseUnit" class="ml-1 shrink-0 bg-transparent text-[11px] font-semibold text-slate-600 focus:outline-none" aria-label="Section ${index + 1} pause unit">
-              <option value="beats" ${section.pauseUnit === 'beats' ? 'selected' : ''}>beats</option>
-              <option value="seconds" ${section.pauseUnit === 'seconds' ? 'selected' : ''}>seconds</option>
-            </select>
-          </span>
-        </label>
-      `
-      : `
-        <div class="flex items-end">
-          <span class="w-full rounded-lg border border-dashed border-slate-700 px-2 py-2 text-[10px] text-slate-500">Final section · no pause</span>
+  if (!el.sheetSections) return;
+
+  el.sheetSections.innerHTML = state.sheetSections
+    .map((section, index) => {
+      const hasNextSection = index < state.sheetSections.length - 1;
+      const pauseControl = hasNextSection
+        ? `
+          <label class="sheet-pause-control block text-[10px] uppercase tracking-wider text-slate-400">
+            Pause before next
+            <span class="mt-1 flex items-center rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 focus-within:border-sky-400">
+              <input type="number" min="0" max="32767" step="${section.pauseUnit === 'seconds' ? '0.1' : '1'}" value="${escapeHtml(String(section.pause))}" data-section-index="${index}" data-field="pause" class="w-full min-w-0 bg-transparent font-mono text-sm font-bold text-white focus:outline-none" aria-label="Section ${index + 1} pause duration">
+              <select data-section-index="${index}" data-field="pauseUnit" class="ml-1 shrink-0 bg-transparent text-[11px] font-semibold text-slate-400 focus:outline-none" aria-label="Section ${index + 1} pause unit">
+                <option value="beats" ${section.pauseUnit === 'beats' ? 'selected' : ''}>beats</option>
+                <option value="seconds" ${section.pauseUnit === 'seconds' ? 'selected' : ''}>seconds</option>
+              </select>
+            </span>
+          </label>
+        `
+        : `
+          <div class="flex items-end">
+            <span class="w-full rounded-lg border border-dashed border-slate-700 px-2 py-2 text-[10px] text-slate-500">Final section · no pause</span>
+          </div>
+        `;
+
+      return `
+        <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-3 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-bold text-white">Section ${index + 1}</span>
+            <button type="button" onclick="removeSheetSection(${index})" ${state.sheetSections.length === 1 ? 'disabled' : ''} class="text-[11px] text-slate-500 hover:text-rose-300 disabled:opacity-30 disabled:cursor-not-allowed transition" aria-label="Remove section ${index + 1}">Remove</button>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="block text-[10px] uppercase tracking-wider text-slate-400">
+              Tempo
+              <span class="mt-1 flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 focus-within:border-sky-400">
+                <input type="number" min="20" max="${MAX_BPM}" step="1" value="${escapeHtml(String(section.bpm))}" data-section-index="${index}" data-field="bpm" class="w-full min-w-0 bg-transparent font-mono text-sm font-bold text-sky-300 focus:outline-none" aria-label="Section ${index + 1} beats per minute">
+                <span class="section-unit text-[10px] text-slate-500">BPM</span>
+              </span>
+            </label>
+            <label class="block text-[10px] uppercase tracking-wider text-slate-400">
+              Duration
+              <span class="mt-1 flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 focus-within:border-sky-400">
+                <input type="number" min="1" max="32767" step="1" value="${escapeHtml(String(section.beats))}" data-section-index="${index}" data-field="beats" class="w-full min-w-0 bg-transparent font-mono text-sm font-bold text-white focus:outline-none" aria-label="Section ${index + 1} beat count">
+                <span class="section-unit text-[10px] text-slate-500">beats</span>
+              </span>
+            </label>
+            ${pauseControl}
+          </div>
+          <button type="button" onclick="toggleSheetUpstrum(${index})" aria-pressed="${section.upstrum}" class="w-full flex items-center justify-between rounded-lg border ${section.upstrum ? 'border-sky-500/40 bg-sky-500/10' : 'border-slate-700 bg-slate-950'} px-2.5 py-2 text-xs transition">
+            <span class="font-medium text-slate-200">Audible upstrums</span>
+            <span class="font-mono font-bold ${section.upstrum ? 'text-sky-300' : 'text-slate-400'}">${section.upstrum ? 'ON · 1' : 'OFF · 0'}</span>
+          </button>
         </div>
       `;
-
-    return `
-      <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-3 space-y-3">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-bold text-white">Section ${index + 1}</span>
-          <button type="button" onclick="removeSheetSection(${index})" ${state.sheetSections.length === 1 ? 'disabled' : ''} class="text-[11px] text-slate-500 hover:text-rose-300 disabled:opacity-30 disabled:cursor-not-allowed transition" aria-label="Remove section ${index + 1}">Remove</button>
-        </div>
-        <div class="grid grid-cols-2 gap-2">
-          <label class="block text-[10px] uppercase tracking-wider text-slate-400">
-            Tempo
-            <span class="mt-1 flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 focus-within:border-sky-400">
-              <input type="number" min="20" max="${MAX_BPM}" step="1" value="${escapeHtml(String(section.bpm))}" data-section-index="${index}" data-field="bpm" class="w-full min-w-0 bg-transparent font-mono text-sm font-bold text-sky-300 focus:outline-none" aria-label="Section ${index + 1} beats per minute">
-              <span class="section-unit text-[10px] text-slate-500">BPM</span>
-            </span>
-          </label>
-          <label class="block text-[10px] uppercase tracking-wider text-slate-400">
-            Duration
-            <span class="mt-1 flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 focus-within:border-sky-400">
-              <input type="number" min="1" max="32767" step="1" value="${escapeHtml(String(section.beats))}" data-section-index="${index}" data-field="beats" class="w-full min-w-0 bg-transparent font-mono text-sm font-bold text-white focus:outline-none" aria-label="Section ${index + 1} beat count">
-              <span class="section-unit text-[10px] text-slate-500">beats</span>
-            </span>
-          </label>
-          ${pauseControl}
-        </div>
-        <button type="button" onclick="toggleSheetUpstrum(${index})" aria-pressed="${section.upstrum}" class="w-full flex items-center justify-between rounded-lg border ${section.upstrum ? 'border-sky-500/40 bg-sky-500/10' : 'border-slate-700 bg-slate-950'} px-2.5 py-2 text-xs transition">
-          <span class="font-medium text-slate-200">Audible upstrums</span>
-          <span class="font-mono font-bold ${section.upstrum ? 'text-sky-300' : 'text-slate-400'}">${section.upstrum ? 'ON · 1' : 'OFF · 0'}</span>
-        </button>
-      </div>
-    `;
-  }).join('');
+    })
+    .join('');
 
   el.sheetSectionCount.textContent = `${state.sheetSections.length} / 10 sections`;
   el.addSheetSectionBtn.disabled = state.sheetSections.length >= 10;
@@ -683,7 +1012,13 @@ function renderSheetEditor() {
 function addSheetSection() {
   if (state.sheetSections.length >= 10) return;
   const previous = state.sheetSections[state.sheetSections.length - 1];
-  state.sheetSections.push({ bpm: previous.bpm, upstrum: previous.upstrum, beats: '4', pause: '0', pauseUnit: 'beats' });
+  state.sheetSections.push({
+    bpm: previous.bpm,
+    upstrum: previous.upstrum,
+    beats: '4',
+    pause: '0',
+    pauseUnit: 'beats',
+  });
   renderSheetEditor();
   refreshSheetPreview();
 }
@@ -706,8 +1041,26 @@ function handleSheetSectionInput(event) {
   const input = event.target;
   const index = Number(input.dataset.sectionIndex);
   const field = input.dataset.field;
-  if (!Number.isInteger(index) || !state.sheetSections[index] || !['bpm', 'beats', 'pause', 'pauseUnit'].includes(field)) return;
+  if (
+    !Number.isInteger(index) ||
+    !state.sheetSections[index] ||
+    !['bpm', 'beats', 'pause', 'pauseUnit'].includes(field)
+  ) {
+    return;
+  }
+
   state.sheetSections[index][field] = input.value;
+
+  // Keep pause input step attribute synced when unit changes without full re-render
+  if (field === 'pauseUnit') {
+    const pauseInput = el.sheetSections.querySelector(
+      `input[data-section-index="${index}"][data-field="pause"]`
+    );
+    if (pauseInput) {
+      pauseInput.step = input.value === 'seconds' ? '0.1' : '1';
+    }
+  }
+
   refreshSheetPreview();
 }
 
@@ -721,23 +1074,45 @@ function validateSheetSections() {
     const bpm = Number(section.bpm);
     const beats = Number(section.beats);
     const pause = Number(section.pause);
+
     if (!Number.isInteger(bpm) || bpm < 20 || bpm > MAX_BPM) {
-      return { valid: false, message: `Section ${index + 1}: BPM must be a whole number from 20 to ${MAX_BPM}.` };
+      return {
+        valid: false,
+        message: `Section ${index + 1}: BPM must be a whole number from 20 to ${MAX_BPM}.`,
+      };
     }
     if (!Number.isInteger(beats) || beats < 1 || beats > 32767) {
-      return { valid: false, message: `Section ${index + 1}: beats must be a whole number from 1 to 32767.` };
+      return {
+        valid: false,
+        message: `Section ${index + 1}: beats must be a whole number from 1 to 32767.`,
+      };
     }
     if (!Number.isFinite(pause) || pause < 0 || pause > 32767) {
-      return { valid: false, message: `Section ${index + 1}: pause must be between 0 and 32767.` };
+      return {
+        valid: false,
+        message: `Section ${index + 1}: pause must be between 0 and 32767.`,
+      };
     }
     if (section.pauseUnit === 'beats' && !Number.isInteger(pause)) {
-      return { valid: false, message: `Section ${index + 1}: pause in beats must be a whole number.` };
+      return {
+        valid: false,
+        message: `Section ${index + 1}: pause in beats must be a whole number.`,
+      };
     }
-    if (section.pauseUnit === 'seconds' && Math.abs(pause * 10 - Math.round(pause * 10)) > 0.000001) {
-      return { valid: false, message: `Section ${index + 1}: pause in seconds supports tenths of a second.` };
+    if (
+      section.pauseUnit === 'seconds' &&
+      Math.abs(pause * 10 - Math.round(pause * 10)) > 0.000001
+    ) {
+      return {
+        valid: false,
+        message: `Section ${index + 1}: pause in seconds supports tenths of a second.`,
+      };
     }
     if (section.pauseUnit !== 'beats' && section.pauseUnit !== 'seconds') {
-      return { valid: false, message: `Section ${index + 1}: choose beats or seconds for the pause.` };
+      return {
+        valid: false,
+        message: `Section ${index + 1}: choose beats or seconds for the pause.`,
+      };
     }
   }
 
@@ -745,9 +1120,12 @@ function validateSheetSections() {
 }
 
 function buildSheetCommand() {
-  return `SHEET,${state.sheetSections.map((section, index) =>
-    `${Number(section.bpm)}:${section.upstrum ? 1 : 0}:${Number(section.beats)}:${pauseDurationMs(section, index)}`
-  ).join('|')}`;
+  return `SHEET,${state.sheetSections
+    .map(
+      (section, index) =>
+        `${Number(section.bpm)}:${section.upstrum ? 1 : 0}:${Number(section.beats)}:${pauseDurationMs(section, index)}`
+    )
+    .join('|')}`;
 }
 
 function pauseDurationMs(section, index) {
@@ -758,6 +1136,36 @@ function pauseDurationMs(section, index) {
     : Math.round(pause * 1000);
 }
 
+function renderSheetScore() {
+  if (!el.sheetScore) return;
+
+  el.sheetScore.innerHTML = state.sheetSections
+    .map((section, index) => {
+      const pauseMs = pauseDurationMs(section, index);
+      const pauseChip =
+        index < state.sheetSections.length - 1 && pauseMs > 0
+          ? `<span class="text-[10px] font-mono text-amber-300 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30">Pause ${pauseMs} ms</span>`
+          : '';
+
+      return `
+        <div class="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs">
+          <div class="flex items-center gap-2">
+            <span class="font-mono font-bold text-slate-400">#${index + 1}</span>
+            <span class="font-mono font-bold text-sky-300">${escapeHtml(String(section.bpm))} BPM</span>
+            <span class="text-slate-400">· ${escapeHtml(String(section.beats))} beats</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="text-[10px] font-mono px-2 py-0.5 rounded ${section.upstrum ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : 'bg-slate-800 text-slate-400 border border-slate-700'}">
+              ${section.upstrum ? 'D+U' : 'D only'}
+            </span>
+            ${pauseChip}
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
 function refreshSheetPreview() {
   const validation = validateSheetSections();
   renderSheetScore();
@@ -766,143 +1174,25 @@ function refreshSheetPreview() {
     const command = buildSheetCommand();
     const byteLength = textEncoder.encode(command).length;
     el.sheetCommandPreview.textContent = command;
-    el.sheetCommandLength.textContent = `${byteLength} / 256 bytes`;
-    el.sheetCommandLength.className = `text-[10px] font-mono ${byteLength <= 256 ? 'text-slate-500' : 'text-rose-300'}`;
-    el.startSheetBtn.disabled = byteLength > 256;
-    if (byteLength > 256) {
-      el.sheetModeHint.textContent = 'This score exceeds the controller’s 256-byte BLE command limit.';
+    el.sheetCommandLength.textContent = `${byteLength} / ${BLE_CONFIG.maxPayloadBytes} bytes`;
+    el.sheetCommandLength.className = `text-[10px] font-mono ${
+      byteLength <= BLE_CONFIG.maxPayloadBytes ? 'text-slate-500' : 'text-rose-300'
+    }`;
+    el.startSheetBtn.disabled = byteLength > BLE_CONFIG.maxPayloadBytes;
+
+    if (byteLength > BLE_CONFIG.maxPayloadBytes) {
+      el.sheetModeHint.textContent = `This score exceeds the controller’s ${BLE_CONFIG.maxPayloadBytes}-byte BLE command limit.`;
       el.sheetModeHint.className = 'text-center text-[11px] text-rose-300';
-    } else if (state.currentMode === 'SHEET') {
-      el.sheetModeHint.textContent = 'Score changed—start Sheet Mode again to send the updated score.';
-      el.sheetModeHint.className = 'text-center text-[11px] text-amber-300';
     } else {
-      el.sheetModeHint.textContent = state.isConnected
-        ? 'Score ready. Start Sheet Mode to send it to the controller.'
-        : 'Connect BLE or enable Demo Mode before sending the score.';
+      el.sheetModeHint.textContent = 'Ready to transmit sheet sequence to KOSHAN.';
       el.sheetModeHint.className = 'text-center text-[11px] text-slate-400';
     }
   } else {
-    el.sheetCommandPreview.textContent = validation.message;
-    el.sheetCommandLength.textContent = '— / 256 bytes';
+    el.sheetCommandPreview.textContent = '—';
+    el.sheetCommandLength.textContent = `0 / ${BLE_CONFIG.maxPayloadBytes} bytes`;
     el.sheetCommandLength.className = 'text-[10px] font-mono text-rose-300';
     el.startSheetBtn.disabled = true;
     el.sheetModeHint.textContent = validation.message;
     el.sheetModeHint.className = 'text-center text-[11px] text-rose-300';
   }
-}
-
-function renderSheetScore() {
-  el.sheetScore.innerHTML = state.sheetSections.map((section, sectionIndex) => {
-    const beats = Number(section.beats);
-    const shownBeats = Number.isInteger(beats) && beats > 0 ? Math.min(beats, 8) : 0;
-    const scoreWidth = Math.max(560, 80 + shownBeats * 70);
-    const noteMarkup = Array.from({ length: shownBeats }, (_, beatIndex) => {
-      const downX = 82 + beatIndex * 70;
-      const upX = downX + 25;
-      const upFill = section.upstrum ? '#78846a' : '#d7cdbb';
-      const upStroke = section.upstrum ? '#59664d' : '#8b7f6d';
-      return `
-        <g>
-          <line x1="${downX + 4}" y1="53" x2="${downX + 4}" y2="30" stroke="#40382f" stroke-width="2"/>
-          <line x1="${upX + 4}" y1="53" x2="${upX + 4}" y2="30" stroke="${upStroke}" stroke-width="2"/>
-          <line x1="${downX + 4}" y1="30" x2="${upX + 4}" y2="30" stroke="#40382f" stroke-width="3"/>
-          <ellipse cx="${downX}" cy="54" rx="6" ry="4" transform="rotate(-25 ${downX} 54)" fill="#40382f"/>
-          <ellipse cx="${upX}" cy="54" rx="6" ry="4" transform="rotate(-25 ${upX} 54)" fill="${upFill}" stroke="${upStroke}" stroke-width="1.5"/>
-          ${section.upstrum ? '' : `<path d="M${upX - 4} 48l8 12m0-12-8 12" stroke="#8b7f6d" stroke-width="1.5"/>`}
-          <text x="${downX}" y="96" text-anchor="middle" fill="#574b3e" font-size="12" font-family="Source Sans 3, sans-serif">↓</text>
-          <text x="${upX}" y="96" text-anchor="middle" fill="${section.upstrum ? '#59664d' : '#8b7f6d'}" font-size="12" font-family="Source Sans 3, sans-serif">${section.upstrum ? '↑' : '×'}</text>
-          <text x="${downX + 12}" y="96" text-anchor="middle" fill="#8b7f6d" font-size="9" font-family="monospace">${beatIndex + 1}</text>
-        </g>
-      `;
-    }).join('');
-    const sectionBpm = Number(section.bpm);
-    const tempoLabel = Number.isInteger(sectionBpm) && sectionBpm >= 20 && sectionBpm <= MAX_BPM ? `${sectionBpm} BPM` : 'BPM —';
-    const beatsLabel = Number.isInteger(beats) && beats >= 1 ? `${beats} beats` : 'beats —';
-    const pauseValue = Number(section.pause);
-    const pauseLabel = sectionIndex === state.sheetSections.length - 1
-      ? 'End'
-      : !Number.isFinite(pauseValue)
-        ? 'Pause —'
-      : pauseValue === 0
-        ? 'No rest'
-        : `${pauseValue} ${section.pauseUnit} rest`;
-    const overflowLabel = Number.isInteger(beats) && beats > shownBeats
-      ? `<span class="ml-1 text-slate-500">+ ${beats - shownBeats} more beats</span>`
-      : '';
-
-    return `
-      <div class="sheet-section-score rounded-lg border border-slate-300/80 bg-white/70 p-2.5">
-        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 pb-1.5">
-          <span class="text-[11px] font-bold text-slate-700">SECTION ${sectionIndex + 1}</span>
-          <span class="text-[10px] font-mono text-slate-600">${tempoLabel} · ${beatsLabel} · Upstrums ${section.upstrum ? 'ON' : 'OFF'} · ${pauseLabel}${overflowLabel}</span>
-        </div>
-        <svg class="sheet-staff" viewBox="0 0 ${scoreWidth} 106" role="img" aria-label="Section ${sectionIndex + 1}: ${tempoLabel}, ${beatsLabel}, upstrums ${section.upstrum ? 'enabled' : 'muted'}">
-          <text x="8" y="73" font-size="48" fill="#40382f" font-family="serif">𝄞</text>
-          ${[34, 44, 54, 64, 74].map((y) => `<line x1="52" y1="${y}" x2="${scoreWidth - 12}" y2="${y}" stroke="#b3a58f" stroke-width="1"/>`).join('')}
-          ${noteMarkup}
-        </svg>
-      </div>
-    `;
-  }).join('');
-}
-
-// =========================================================================
-// 8. VISUAL METRONOME / BEAT INDICATOR
-// =========================================================================
-function startMetronomeVisual() {
-  stopMetronomeVisual();
-  state.beatIsDown = true;
-
-  const halfBeatIntervalMs = 60000 / state.bpm / 2;
-
-  const triggerPulse = () => {
-    if (state.beatIsDown) {
-      // Downstrum stroke
-      el.beatCore.className =
-        'w-8 h-8 rounded-full bg-emerald-400 shadow-[0_0_20px_rgba(52,211,153,0.95)] scale-110 transition-all duration-75';
-      el.beatRing.className =
-        'absolute inset-1 rounded-xl bg-emerald-500/25 border border-emerald-400/60 transition-all duration-75';
-      el.beatDirectionLabel.textContent = 'DOWNSTRUM ▼';
-      el.beatDirectionLabel.className = 'text-sm font-mono font-bold text-emerald-400 mt-0.5';
-    } else {
-      // Upstrum / Return stroke
-      if (state.playUpstrum) {
-        el.beatCore.className =
-          'w-7 h-7 rounded-full bg-sky-400 shadow-[0_0_18px_rgba(56,189,248,0.9)] scale-105 transition-all duration-75';
-        el.beatRing.className =
-          'absolute inset-1.5 rounded-xl bg-sky-500/20 border border-sky-400/50 transition-all duration-75';
-        el.beatDirectionLabel.textContent = 'UPSTRUM ▲';
-        el.beatDirectionLabel.className = 'text-sm font-mono font-bold text-sky-400 mt-0.5';
-      } else {
-        el.beatCore.className =
-          'w-5 h-5 rounded-full bg-slate-600 scale-90 transition-all duration-75';
-        el.beatRing.className =
-          'absolute inset-2 rounded-xl bg-slate-800/40 border border-slate-700/40 transition-all duration-75';
-        el.beatDirectionLabel.textContent = 'RETURN (PICK UP)';
-        el.beatDirectionLabel.className = 'text-sm font-mono font-semibold text-slate-400 mt-0.5';
-      }
-    }
-
-    state.beatIsDown = !state.beatIsDown;
-  };
-
-  triggerPulse();
-  state.metronomeTimer = setInterval(triggerPulse, halfBeatIntervalMs);
-}
-
-function stopMetronomeVisual() {
-  if (state.metronomeTimer) {
-    clearInterval(state.metronomeTimer);
-    state.metronomeTimer = null;
-  }
-  el.beatCore.className = 'w-6 h-6 rounded-full bg-slate-700 transition-all duration-150';
-  el.beatRing.className = 'absolute inset-1.5 rounded-xl bg-sky-500/10 border border-sky-500/20 transition-all duration-150';
-  el.beatDirectionLabel.textContent =
-    state.currentMode === 'DEBUG' ? 'DEBUG MODE' : state.currentMode === 'SHEET' ? 'SHEET MODE' : 'STANDBY';
-  el.beatDirectionLabel.className =
-    state.currentMode === 'DEBUG'
-      ? 'text-sm font-mono font-bold text-amber-400 mt-0.5'
-      : state.currentMode === 'SHEET'
-        ? 'text-sm font-mono font-bold text-sky-400 mt-0.5'
-        : 'text-sm font-mono font-bold text-slate-300 mt-0.5';
 }
