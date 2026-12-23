@@ -48,8 +48,8 @@ const state = {
   ],
 
   // Debug servo state
-  mainAngle: 10,   // Firmware MAIN_TOP
-  microAngle: 120, // Micro-servo center
+  mainAngle: 0,    // 0 - 130 deg (firmware MAIN range)
+  microAngle: 144, // 0 - 180 deg (firmware PICK_UP ~144°)
 
   // Operating mode & UI timers
   currentMode: 'IDLE', // 'IDLE' | 'STANDARD' | 'SHEET' | 'DEBUG'
@@ -107,7 +107,6 @@ const el = {
   sheetCommandPreview: document.getElementById('sheetCommandPreview'),
   sheetCommandLength: document.getElementById('sheetCommandLength'),
   startSheetBtn: document.getElementById('startSheetBtn'),
-  exportSheetBtn: document.getElementById('exportSheetBtn'),
   sheetModeHint: document.getElementById('sheetModeHint'),
 };
 
@@ -133,7 +132,7 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 
   updateBpmUI(60, false);
-  updateDebugServoUI(10, 120, null);
+  updateDebugServoUI(0, 144, null);
   renderSheetEditor();
   refreshSheetPreview();
 
@@ -1140,138 +1139,31 @@ function pauseDurationMs(section, index) {
 function renderSheetScore() {
   if (!el.sheetScore) return;
 
-  const sectionHeight = 126;
-  const svgHeight = 42 + state.sheetSections.length * sectionHeight;
-  const sectionsSvg = state.sheetSections
+  el.sheetScore.innerHTML = state.sheetSections
     .map((section, index) => {
-      const y = 42 + index * sectionHeight;
-      const parsedBeats = Number.parseInt(section.beats, 10);
-      const beats = Number.isFinite(parsedBeats) ? Math.min(32767, Math.max(1, parsedBeats)) : 1;
-      const fullBars = Math.floor(beats / 4);
-      const remainder = beats % 4;
-      const firstBarBeats = Math.min(beats, 4);
-      const staffTop = y + 34;
-      const staffLines = Array.from({ length: 5 }, (_, line) => {
-        const lineY = staffTop + line * 8;
-        return `<line x1="24" y1="${lineY}" x2="736" y2="${lineY}" stroke="#b8aa96" stroke-width="1"/>`;
-      }).join('');
-      const drawBeat = (beatIndex, x, label) => {
-        const downX = x;
-        const upX = x + 17;
-        const downTop = staffTop + 4;
-        const downBottom = staffTop + 27;
-        const upTop = staffTop + 4;
-        const upBottom = staffTop + 27;
-        const upColor = section.upstrum ? '#945443' : '#a9a092';
-        const upDash = section.upstrum ? '' : ' stroke-dasharray="2 2"';
-        return `
-          <g aria-label="Beat ${label}: downstroke and ${section.upstrum ? 'upstroke' : 'muted return'}">
-            <line x1="${downX}" y1="${downTop}" x2="${downX}" y2="${downBottom - 4}" stroke="#383229" stroke-width="2"/>
-            <path d="M ${downX - 4} ${downBottom - 7} L ${downX} ${downBottom} L ${downX + 4} ${downBottom - 7} Z" fill="#383229"/>
-            <line x1="${upX}" y1="${upBottom}" x2="${upX}" y2="${upTop + 4}" stroke="${upColor}" stroke-width="2"${upDash}/>
-            <path d="M ${upX - 4} ${upTop + 7} L ${upX} ${upTop} L ${upX + 4} ${upTop + 7} Z" fill="${upColor}"/>
-            <text x="${downX + 8}" y="${staffTop + 46}" text-anchor="middle" fill="#74695c" font-size="9" font-family="sans-serif">${label}</text>
-          </g>
-        `;
-      };
-      const firstBar = Array.from({ length: firstBarBeats }, (_, beat) =>
-        drawBeat(beat, 48 + beat * 42, beat + 1)
-      ).join('');
-      const remainderBar =
-        remainder > 0
-          ? `
-            <line x1="268" y1="${staffTop}" x2="268" y2="${staffTop + 32}" stroke="#74695c" stroke-width="1.5"/>
-            ${Array.from({ length: remainder }, (_, beat) =>
-              drawBeat(beat + 4, 292 + beat * 42, beat + 5)
-            ).join('')}
-          `
-          : '';
-      const repeatLabel =
-        fullBars > 1
-          ? `<text x="238" y="${staffTop + 19}" text-anchor="middle" fill="#74695c" font-size="11" font-weight="600" font-family="sans-serif">× ${fullBars} bars</text>`
-          : '';
       const pauseMs = pauseDurationMs(section, index);
-      const pauseLabel =
+      const pauseChip =
         index < state.sheetSections.length - 1 && pauseMs > 0
-          ? ` · pause ${pauseMs} ms`
+          ? `<span class="text-[10px] font-mono text-amber-300 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30">Pause ${pauseMs} ms</span>`
           : '';
 
       return `
-        <g class="sheet-section-score">
-          <text x="24" y="${y + 16}" fill="#383229" font-size="13" font-weight="700" font-family="sans-serif">
-            Section ${index + 1} · ${escapeHtml(String(section.bpm))} BPM · ${escapeHtml(String(section.beats))} beats · ${section.upstrum ? 'down + audible up' : 'down + muted return'}${pauseLabel}
-          </text>
-          ${staffLines}
-          ${firstBar}
-          ${remainderBar}
-          ${repeatLabel}
-          <line x1="24" y1="${y + 112}" x2="736" y2="${y + 112}" stroke="#ded2bf" stroke-width="1"/>
-        </g>
+        <div class="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs">
+          <div class="flex items-center gap-2">
+            <span class="font-mono font-bold text-slate-400">#${index + 1}</span>
+            <span class="font-mono font-bold text-sky-300">${escapeHtml(String(section.bpm))} BPM</span>
+            <span class="text-slate-400">· ${escapeHtml(String(section.beats))} beats</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="text-[10px] font-mono px-2 py-0.5 rounded ${section.upstrum ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30' : 'bg-slate-800 text-slate-400 border border-slate-700'}">
+              ${section.upstrum ? 'D+U' : 'D only'}
+            </span>
+            ${pauseChip}
+          </div>
+        </div>
       `;
     })
     .join('');
-
-  el.sheetScore.innerHTML = `
-    <svg class="sheet-staff" xmlns="http://www.w3.org/2000/svg" width="760" height="${svgHeight}" viewBox="0 0 760 ${svgHeight}" role="img" aria-label="Rendered strumming sheet music">
-      <rect x="0" y="0" width="760" height="${svgHeight}" fill="#fffdf8"/>
-      <text x="24" y="24" fill="#383229" font-size="17" font-weight="700" font-family="Georgia, serif">KOSHAN · STRUM SCORE</text>
-      <text x="736" y="24" text-anchor="end" fill="#74695c" font-size="10" font-family="sans-serif">↓ downstroke · ↑ audible upstroke · dashed ↑ muted return</text>
-      ${sectionsSvg}
-    </svg>
-  `;
-}
-
-async function exportSheetImage() {
-  const svg = el.sheetScore && el.sheetScore.querySelector('svg');
-  if (!svg) {
-    el.sheetModeHint.textContent = 'The sheet image is not available to export.';
-    el.sheetModeHint.className = 'text-center text-[11px] text-rose-300';
-    return;
-  }
-
-  let svgUrl;
-  try {
-    const svgBlob = new Blob([new XMLSerializer().serializeToString(svg)], {
-      type: 'image/svg+xml;charset=utf-8',
-    });
-    svgUrl = URL.createObjectURL(svgBlob);
-    const image = await new Promise((resolve, reject) => {
-      const renderedImage = new Image();
-      renderedImage.onload = () => resolve(renderedImage);
-      renderedImage.onerror = () => reject(new Error('The rendered score could not be loaded.'));
-      renderedImage.src = svgUrl;
-    });
-    const viewBox = svg.viewBox.baseVal;
-    const canvas = document.createElement('canvas');
-    canvas.width = viewBox.width * 2;
-    canvas.height = viewBox.height * 2;
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('Canvas image export is unavailable in this browser.');
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-
-    const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-    if (!pngBlob) throw new Error('The browser could not create the PNG image.');
-
-    const pngUrl = URL.createObjectURL(pngBlob);
-    const downloadLink = document.createElement('a');
-    downloadLink.href = pngUrl;
-    downloadLink.download = 'koshan-strum-score.png';
-    document.body.appendChild(downloadLink);
-    downloadLink.click();
-    setTimeout(() => {
-      downloadLink.remove();
-      URL.revokeObjectURL(pngUrl);
-    }, 1000);
-    el.sheetModeHint.textContent = 'Sheet image exported as PNG.';
-    el.sheetModeHint.className = 'text-center text-[11px] text-emerald-300';
-    logMessage('SYS', 'Sheet score exported as PNG.');
-  } catch (err) {
-    el.sheetModeHint.textContent = `Could not export sheet image: ${err.message}`;
-    el.sheetModeHint.className = 'text-center text-[11px] text-rose-300';
-    logMessage('ERR', `Sheet image export failed: ${err.message}`);
-  } finally {
-    if (svgUrl) URL.revokeObjectURL(svgUrl);
-  }
 }
 
 function refreshSheetPreview() {

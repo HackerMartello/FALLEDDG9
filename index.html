@@ -277,7 +277,6 @@
                 <p class="text-[11px] text-slate-400 mt-0.5">
                   Transmits <code class="font-mono text-amber-300">MAIN,&lt;deg&gt;</code> &amp; <code class="font-mono text-amber-300">PICK,&lt;deg&gt;</code>
                 </p>
-                <p class="text-[10px] text-slate-500 mt-0.5">Main stroke: 10°–130° · Micro pick center: 120°</p>
               </div>
 
               <!-- Real-time 2D SVG Servo Visualizer -->
@@ -312,14 +311,14 @@
                   <span class="ml-1.5 text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-800">PIN 9</span>
                 </div>
                 <div class="flex items-center gap-2">
-                  <span id="mainPulseLabel" class="text-[11px] font-mono text-slate-400">652 µs</span>
+                  <span id="mainPulseLabel" class="text-[11px] font-mono text-slate-400">877 µs</span>
                   <div class="flex items-center bg-slate-900 border border-slate-700 rounded-lg px-2 py-0.5">
                     <input
                       id="mainAngleInput"
                       type="number"
                       min="0"
-                      max="130"
-                      value="10"
+                      max="180"
+                      value="30"
                       class="w-11 bg-transparent text-right font-mono text-sm font-bold text-sky-300 focus:outline-none"
                     />
                     <span class="text-xs font-mono text-slate-400 ml-0.5">°</span>
@@ -331,26 +330,19 @@
                 id="mainAngleSlider"
                 type="range"
                 min="0"
-                max="130"
-                value="10"
+                max="180"
+                value="30"
                 class="w-full"
               />
 
               <!-- Calibrated Presets for Main Servo -->
-              <div class="grid grid-cols-3 gap-2 pt-0.5">
+              <div class="grid grid-cols-2 gap-2 pt-0.5">
                 <button
                   type="button"
-                  onclick="setDebugServoPreset('main', 10)"
+                  onclick="setDebugServoPreset('main', 30)"
                   class="py-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-400/60 text-[11px] font-mono font-semibold text-slate-200 transition active:scale-95"
                 >
-                  Top (10°)
-                </button>
-                <button
-                  type="button"
-                  onclick="setDebugServoPreset('main', 40)"
-                  class="py-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-sky-400/60 text-[11px] font-mono font-semibold text-slate-200 transition active:scale-95"
-                >
-                  Return (40°)
+                  Top (30°)
                 </button>
                 <button
                   type="button"
@@ -370,14 +362,14 @@
                   <span class="ml-1.5 text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-800">PIN 10</span>
                 </div>
                 <div class="flex items-center gap-2">
-                  <span id="microPulseLabel" class="text-[11px] font-mono text-slate-400">1887 µs</span>
+                  <span id="microPulseLabel" class="text-[11px] font-mono text-slate-400">2111 µs</span>
                   <div class="flex items-center bg-slate-900 border border-slate-700 rounded-lg px-2 py-0.5">
                     <input
                       id="microAngleInput"
                       type="number"
                       min="0"
                       max="180"
-                      value="120"
+                      value="140"
                       class="w-11 bg-transparent text-right font-mono text-sm font-bold text-amber-300 focus:outline-none"
                     />
                     <span class="text-xs font-mono text-slate-400 ml-0.5">°</span>
@@ -390,7 +382,7 @@
                 type="range"
                 min="0"
                 max="180"
-                value="120"
+                value="140"
                 class="w-full"
               />
 
@@ -401,28 +393,14 @@
                   onclick="setDebugServoPreset('micro', 100)"
                   class="py-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-amber-400/60 text-[11px] font-mono font-semibold text-slate-200 transition active:scale-95"
                 >
-                  Upstroke (100°)
-                </button>
-                <button
-                  type="button"
-                  onclick="setDebugServoPreset('micro', 120)"
-                  class="py-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-amber-400/60 text-[11px] font-mono font-semibold text-slate-200 transition active:scale-95"
-                >
-                  Center (120°)
+                  Pick Down (100°)
                 </button>
                 <button
                   type="button"
                   onclick="setDebugServoPreset('micro', 140)"
                   class="py-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-amber-400/60 text-[11px] font-mono font-semibold text-slate-200 transition active:scale-95"
                 >
-                  Downstroke (140°)
-                </button>
-                <button
-                  type="button"
-                  onclick="setDebugServoPreset('micro', 160)"
-                  class="py-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 hover:border-amber-400/60 text-[11px] font-mono font-semibold text-slate-200 transition active:scale-95"
-                >
-                  Clear strings (160°)
+                  Pick Up (140°)
                 </button>
               </div>
             </div>
@@ -502,13 +480,10 @@
               <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Score preview</h3>
               <p class="text-[11px] text-slate-500 mt-0.5">Each beat shows a downstroke and the return stroke.</p>
             </div>
-            <div class="flex flex-wrap items-center justify-end gap-3 text-[10px] text-slate-400">
+            <div class="flex items-center gap-3 text-[10px] text-slate-400 shrink-0">
               <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-slate-900"></span>Down</span>
               <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-sky-500"></span>Upstrum</span>
               <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-slate-300"></span>Muted</span>
-              <button id="exportSheetBtn" type="button" onclick="exportSheetImage()" class="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-800 transition" aria-label="Export sheet score as PNG">
-                Export PNG
-              </button>
             </div>
           </div>
           <div id="sheetScore" class="sheet-score rounded-xl p-3 sm:p-4 space-y-3 overflow-x-auto" aria-live="polite"></div>
