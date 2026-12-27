@@ -1,7 +1,6 @@
 /*
   EDD 2026 - 2027
-  Team #9 — KOSHAN Web Bluetooth Controller
-  Members: Ethan Wellner, Kiersten Cygal, Joshua Reyes
+  KOSHAN Web Bluetooth Controller
 
   Improvements:
   - Adds `optionalServices` to requestDevice() to fix the post-connect SecurityError in Edge/Chrome.
