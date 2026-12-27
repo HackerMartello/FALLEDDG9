@@ -1,8 +1,7 @@
 /*
   EDD 2026 - 2027
-  Team #9 — KOSHAN Automated Guitar Strummer
-  Members: Ethan Wellner, Kiersten Cygal, Joshua Reyes
-
+  KOSHAN Automated Guitar Strummer
+  
   Description:
   Controls a dual-servo guitar strumming mechanism over Bluetooth Low Energy (BLE).
   Includes non-blocking BLE polling, relaxed connection intervals to reduce timer
